@@ -1201,7 +1201,6 @@ def fetch_sport_events(sport_label: str, api_key: str) -> list[dict[str, Any]]:
 
 def fetch_freshness() -> dict[str, Any]:
     """Fetch per-book staleness from /v1/freshness (no API key required)."""
-    socket.setdefaulttimeout(CONFIG.api_timeout_seconds)
     session = _new_api_session()
     try:
         response = session.get(f"{API_BASE_URL}/freshness", timeout=CONFIG.api_timeout_seconds)
@@ -1214,8 +1213,12 @@ def fetch_freshness() -> dict[str, Any]:
         session.close()
 
 
-def stale_book_keys(freshness: dict[str, Any], max_age_seconds: int | None = None) -> set[str]:
-    """Return bookmaker keys whose game-line or prop board is stale."""
+def stale_book_keys(
+    freshness: dict[str, Any],
+    max_age_seconds: int | None = None,
+    market_class: str | None = None,
+) -> set[str]:
+    """Return bookmaker keys whose board (or requested market class) is stale."""
     threshold = max_age_seconds
     if threshold is None:
         try:
@@ -1224,6 +1227,7 @@ def stale_book_keys(freshness: dict[str, Any], max_age_seconds: int | None = Non
             threshold = 0
     if not threshold:
         threshold = 300
+    classes_to_check = (market_class,) if market_class else ("game_lines", "props")
     stale: set[str] = set()
     for book in freshness.get("bookmakers", []) or []:
         if not isinstance(book, dict):
@@ -1234,7 +1238,7 @@ def stale_book_keys(freshness: dict[str, Any], max_age_seconds: int | None = Non
         if book.get("is_stale"):
             stale.add(key)
             continue
-        for class_name in ("game_lines", "props"):
+        for class_name in classes_to_check:
             info = (book.get("market_classes") or {}).get(class_name, {})
             if not isinstance(info, dict):
                 continue
@@ -1266,6 +1270,33 @@ def fetch_injuries(sport_label: str, api_key: str) -> list[dict[str, Any]]:
         players = payload.get("players") if isinstance(payload, dict) else None
         return players if isinstance(players, list) else []
     except (requests.RequestException, ValueError):
+        return []
+    finally:
+        session.close()
+
+
+def fetch_scores(sport_key: str, api_key: str, days_from: int = 14) -> list[dict[str, Any]]:
+    """Fetch recent game scores from the free /v1/sports/{sport_key}/scores.
+
+    PropLine documents this as a free-tier endpoint: any valid key works and
+    it is not one of the quota-counted /odds scans. Callers must therefore not
+    pass the response to ``record_quota``. Empty/invalid responses degrade to
+    an empty list so a results refresh can never block alerting.
+    """
+    if not sport_key or not api_key or not api_key.strip():
+        return []
+    session = _new_api_session()
+    try:
+        response = session.get(
+            f"{API_BASE_URL}/sports/{sport_key}/scores",
+            params={"days_from": int(days_from)},
+            headers={"X-API-Key": api_key.strip()},
+            timeout=CONFIG.api_timeout_seconds,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        return payload if isinstance(payload, list) else []
+    except (requests.RequestException, ValueError, TypeError):
         return []
     finally:
         session.close()

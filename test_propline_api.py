@@ -11,6 +11,7 @@ from propline_api import (
     EASTERN,
     _event_is_in_mode,
     american_to_decimal,
+    fetch_scores,
     get_rotating_api_keys,
     load_quota_state,
     parse_odds_payload,
@@ -1075,6 +1076,54 @@ class PropLineApiTests(unittest.TestCase):
         self.assertEqual(len(result["errors"]), 2)
         self.assertTrue(all("No automatic retry" in error for error in result["errors"]))
         self.assertEqual(session.get.call_count, 2)
+
+    def test_stale_book_keys_respects_market_class(self):
+        from propline_api import stale_book_keys
+
+        freshness = {
+            "stale_threshold_seconds": 300,
+            "bookmakers": [
+                {
+                    "key": "fanduel",
+                    "is_stale": False,
+                    "market_classes": {
+                        "game_lines": {"staleness_seconds": 5, "is_stale": False},
+                        "props": {"staleness_seconds": 900, "is_stale": False},
+                    },
+                }
+            ],
+        }
+        self.assertEqual(stale_book_keys(freshness, market_class="game_lines"), set())
+        self.assertEqual(stale_book_keys(freshness, market_class="props"), {"fanduel"})
+
+    def test_fetch_scores_uses_free_endpoint_without_quota_accounting(self):
+        session = Mock()
+        response = Mock()
+        response.json.return_value = [
+            {
+                "id": "123",
+                "sport_key": "basketball_ncaab",
+                "home_team": "Home",
+                "away_team": "Away",
+                "home_score": 70,
+                "away_score": 60,
+            }
+        ]
+        response.raise_for_status.return_value = None
+        session.get.return_value = response
+        with (
+            patch("propline_api._new_api_session", return_value=session),
+            patch("propline_api.record_quota") as quota,
+        ):
+            rows = fetch_scores("basketball_ncaab", "test-key", days_from=7)
+
+        self.assertEqual(len(rows), 1)
+        args, kwargs = session.get.call_args
+        self.assertTrue(args[0].endswith("/sports/basketball_ncaab/scores"))
+        self.assertEqual(kwargs["params"], {"days_from": 7})
+        self.assertEqual(kwargs["headers"], {"X-API-Key": "test-key"})
+        quota.assert_not_called()
+        session.close.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -55,6 +55,7 @@ from propline_api import (
     SPORT_CONFIG,
     fetch_freshness,
     fetch_injuries,
+    fetch_scores,
     fetch_sport_events,
     injured_player_names,
     record_quota,
@@ -147,6 +148,11 @@ def sport_has_event_in_window(
 
 ALERT_HISTORY_FILE = "alert_history.json"
 CACHED_ODDS_FILE = "cached_odds.json"
+# Free-tier scores are cached for a day: at most one refresh per sport per day,
+# and no quota accounting (see propline_api.fetch_scores).
+GAME_RESULTS_CACHE_FILE = "game_results_cache.json"
+GAME_RESULTS_CACHE_TTL_SECONDS = 24 * 3600
+GAME_RESULTS_LOOKBACK_DAYS = 14
 DEFAULT_MIN_EV_THRESHOLD = CONFIG.worker_min_ev_pct  # 3.5% automated floor
 DEFAULT_MAX_EV_THRESHOLD = CONFIG.worker_max_ev_pct  # None: no upper cap
 DEFAULT_MIN_EV_INCREASE_FOR_RE_ALERT = 1.5
@@ -1146,6 +1152,76 @@ def persist_alerts_to_ledger(entries: list[dict[str, Any]]) -> None:
         )
 
 
+def persist_game_results(results: list[dict[str, Any]]) -> int | None:
+    """Store graded finals for outcome backtesting, separate from alerting."""
+    if not results:
+        return 0
+    try:
+        import database
+
+        database.DB_PATH = _database_path()
+        return database.record_game_results(results)
+    except Exception as error:
+        print(
+            f"Warning: Could not record game results to {_database_path()}: {error}",
+            file=sys.stderr,
+        )
+        return None
+
+
+def refresh_game_results(api_key: str) -> int:
+    """Refresh completed scores once per day using the free scores endpoint.
+
+    The response is cached on disk, so a 2-minute cron never makes more than
+    one set of free requests per day. Only finals with both scores are stored.
+    """
+    if not api_key:
+        return 0
+    if _load_cached_json(GAME_RESULTS_CACHE_FILE, GAME_RESULTS_CACHE_TTL_SECONDS) is not None:
+        return 0
+
+    sport_key_to_label = {key: label for label, key in SPORT_CONFIG.items()}
+    results: list[dict[str, Any]] = []
+    for label in sorted(AUTO_INCLUDE_SPORTS):
+        sport_key = SPORT_CONFIG.get(label)
+        if not sport_key:
+            continue
+        events = fetch_scores(sport_key, api_key, days_from=GAME_RESULTS_LOOKBACK_DAYS)
+        for event in events:
+            if not isinstance(event, dict) or not event.get("id"):
+                continue
+            home_score = event.get("home_score")
+            away_score = event.get("away_score")
+            if home_score is None or away_score is None:
+                continue
+            results.append(
+                {
+                    "sport": sport_key_to_label.get(str(event.get("sport_key") or ""), label),
+                    "event_id": str(event["id"]),
+                    "home_team": str(event.get("home_team") or ""),
+                    "away_team": str(event.get("away_team") or ""),
+                    "home_score": home_score,
+                    "away_score": away_score,
+                    "completed": True,
+                    "settled_at": str(
+                        event.get("state_updated_at")
+                        or datetime.now(timezone.utc).isoformat()
+                    ),
+                    "source": "propline_scores",
+                }
+            )
+
+    stored = persist_game_results(results)
+    if stored is None:
+        return 0
+    _save_cached_json(
+        GAME_RESULTS_CACHE_FILE,
+        {"results": results, "sports": sorted(AUTO_INCLUDE_SPORTS)},
+    )
+    print(f"Recorded {stored} completed game results for outcome backtests.")
+    return stored
+
+
 # ---------------------------------------------------------------------------
 # Prompt/fetch helpers
 # ---------------------------------------------------------------------------
@@ -1768,6 +1844,13 @@ def run_worker(
             "arb_alerts_sent": 0,
         }
 
+    if api_keys:
+        keys_to_use = [key for key in api_keys if key and key.strip()]
+    elif api_key:
+        keys_to_use = [api_key]
+    else:
+        keys_to_use = get_api_keys(now_utc)
+
     cached_payload = load_cached_odds(cache_file)
     if sports is not None:
         scan_sports = list(sports)
@@ -1779,7 +1862,7 @@ def run_worker(
         events_cache = _load_cached_json("sport_events_cache.json", 21600)
         events_by_sport: dict[str, list[dict[str, Any]]] = {}
         if events_cache is None:
-            api_key_for_events = (keys_to_use[0] if "keys_to_use" in locals() and keys_to_use else None) or os.getenv(
+            api_key_for_events = (keys_to_use[0] if keys_to_use else None) or os.getenv(
                 "PROPLINE_API_KEY_1", os.getenv("PROPLINE_API_KEY", "")
             )
             for sport in ACTIVE_SPORTS:
@@ -1819,13 +1902,6 @@ def run_worker(
             "arb_alerts_sent": 0,
         }
 
-    if api_keys:
-        keys_to_use = [key for key in api_keys if key and key.strip()]
-    elif api_key:
-        keys_to_use = [api_key]
-    else:
-        keys_to_use = get_api_keys(now_utc)
-
     print(f"[{now_utc.isoformat()}] Starting +EV & Arbitrage cron worker...")
     print(f"Active sports: {', '.join(scan_sports) or 'none'}")
     print(
@@ -1861,6 +1937,10 @@ def run_worker(
             "ev_alerts_sent": 0,
             "arb_alerts_sent": 0,
         }
+
+    # Free-tier scores, cached for a day. Never write the results DB in dry-run.
+    if not dry_run:
+        refresh_game_results(keys_to_use[0])
 
     if not scan_sports:
         print("No active sports to scan; skipping this cycle.")
@@ -1916,19 +1996,22 @@ def run_worker(
         if isinstance(freshness_payload, dict)
         else {}
     )
-    stale_books = stale_book_keys(freshness_data)
-    if stale_books:
+    stale_game_books = stale_book_keys(freshness_data, market_class="game_lines")
+    stale_prop_books = stale_book_keys(freshness_data, market_class="props")
+    if stale_game_books or stale_prop_books:
         before = len(quotes)
         quotes = [
             quote
             for quote in quotes
             if str(quote.get("bookmaker_key") or "").strip().lower()
-            not in stale_books
+            not in (stale_prop_books if is_player_prop_quote(quote) else stale_game_books)
         ]
-        print(
-            f"Freshness: dropped {before - len(quotes)} quotes from stale books "
-            f"({', '.join(sorted(stale_books))})."
-        )
+        dropped_stale = before - len(quotes)
+        if dropped_stale:
+            print(
+                f"Freshness: dropped {dropped_stale} quotes from stale feeds "
+                f"(game_lines={sorted(stale_game_books)}, props={sorted(stale_prop_books)})."
+            )
 
     # Resolve injuries (wait for background fetch if still running).
     injured_names: set[str] = set()

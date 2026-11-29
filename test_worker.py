@@ -36,6 +36,7 @@ from worker import (
     is_game_started,
     load_alert_history,
     load_cached_odds,
+    refresh_game_results,
     run_worker,
     save_alert_history,
     save_cached_odds,
@@ -59,8 +60,12 @@ class WorkerTests(unittest.TestCase):
             {"BETS_DB_PATH": os.path.join(self._tmp.name, "test-bets.db")},
         )
         self._db_patch.start()
+        # run_worker tests must never call the live free scores endpoint.
+        self._results_patch = patch("worker.refresh_game_results", return_value=0)
+        self._results_patch.start()
 
     def tearDown(self):
+        self._results_patch.stop()
         self._db_patch.stop()
         self._tmp.cleanup()
 
@@ -966,6 +971,54 @@ class WorkerTests(unittest.TestCase):
             self.assertFalse(os.path.exists(f"{path}.tmp"))
             with open(path, "r", encoding="utf-8") as handle:
                 self.assertEqual(json.load(handle), {"ok": True})
+
+    def test_refresh_game_results_stores_only_finals_and_caches(self):
+        events = [
+            {
+                "id": "1",
+                "sport_key": "basketball_ncaab",
+                "home_team": "Home",
+                "away_team": "Away",
+                "home_score": 70,
+                "away_score": 60,
+            },
+            {
+                "id": "2",
+                "sport_key": "basketball_ncaab",
+                "home_team": "Home 2",
+                "away_team": "Away 2",
+                "home_score": None,
+                "away_score": None,
+            },
+        ]
+        with (
+            patch("worker._load_cached_json", return_value=None),
+            patch("worker.fetch_scores", side_effect=[events] + [[] for _ in range(6)]) as fetch,
+            patch("worker.persist_game_results", return_value=1) as persist,
+            patch("worker._save_cached_json") as cache,
+            redirect_stdout(io.StringIO()),
+        ):
+            stored = refresh_game_results("test-key")
+
+        self.assertEqual(stored, 1)
+        self.assertGreaterEqual(fetch.call_count, 1)
+        rows = persist.call_args[0][0]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["event_id"], "1")
+        self.assertEqual(rows[0]["sport"], "NCAAB")
+        self.assertEqual(rows[0]["source"], "propline_scores")
+        cache.assert_called_once()
+
+    def test_refresh_game_results_skips_work_when_cache_is_fresh(self):
+        with (
+            patch("worker._load_cached_json", return_value={"results": []}),
+            patch("worker.fetch_scores") as fetch,
+            patch("worker.persist_game_results") as persist,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(refresh_game_results("test-key"), 0)
+        fetch.assert_not_called()
+        persist.assert_not_called()
 
 
 if __name__ == "__main__":

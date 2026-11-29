@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
@@ -129,6 +130,7 @@ def init_db():
                 line REAL,
                 odds_american INTEGER,
                 odds_decimal REAL NOT NULL,
+                odds_decimal_net REAL,
                 fair_probability REAL NOT NULL,
                 ev_pct REAL NOT NULL,
                 kelly_stake REAL NOT NULL,
@@ -183,6 +185,7 @@ def init_db():
                 "closing_win_probability": "REAL",
                 "closing_lose_probability": "REAL",
                 "closing_push_probability": "REAL",
+                "odds_decimal_net": "REAL",
             },
         )
         # Durable record of alerts that were actually dispatched. Unlike
@@ -234,6 +237,22 @@ def init_db():
             """
             CREATE INDEX IF NOT EXISTS idx_ev_opportunity_pending_close
             ON ev_opportunity_log (commence_time, closing_fair_probability)
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS game_results (
+                sport TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                home_team TEXT NOT NULL DEFAULT '',
+                away_team TEXT NOT NULL DEFAULT '',
+                home_score REAL,
+                away_score REAL,
+                completed INTEGER NOT NULL DEFAULT 0,
+                settled_at TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (sport, event_id)
+            )
             """
         )
 
@@ -401,7 +420,7 @@ def log_scan(
             INSERT OR IGNORE INTO ev_opportunity_log (
                 scan_id, observed_at, sport, event_id, matchup, commence_time,
                 market, market_key, period, team, selection, sportsbook,
-                bookmaker_key, line, odds_american, odds_decimal,
+                bookmaker_key, line, odds_american, odds_decimal, odds_decimal_net,
                 fair_probability, ev_pct, kelly_stake,
                 pinnacle_american_this_side, pinnacle_american_other_side,
                 pinnacle_overround, pinnacle_quote_time, book_quote_time, flags,
@@ -411,7 +430,7 @@ def log_scan(
                 execution_levels_used, execution_size_unknown
             ) VALUES (
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
             """,
             [
@@ -432,6 +451,7 @@ def log_scan(
                     row.get("line"),
                     row.get("odds_american"),
                     row["odds_decimal"],
+                    row.get("odds_decimal_net", row["odds_decimal"]),
                     row["fair_probability"],
                     row["ev_pct"],
                     row.get("kelly_stake", 0.0),
@@ -463,17 +483,18 @@ def finalize_started_opportunities(
 ) -> int:
     """Finalize settled CLV rows, optionally capped to bound memory per call."""
     init_db()
-    now_utc = now or datetime.now(timezone.utc)
-    if now_utc.tzinfo is None:
-        now_utc = now_utc.replace(tzinfo=timezone.utc)
-    now_utc = now_utc.astimezone(timezone.utc).isoformat()
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    now_utc = now_dt.astimezone(timezone.utc).isoformat()
+    retire_before = (now_dt.astimezone(timezone.utc) - timedelta(hours=2)).isoformat()
     with closing(sqlite3.connect(DB_PATH)) as conn, conn:
         conn.row_factory = sqlite3.Row
         sql = """
             SELECT id, sport, event_id, market_key, period, team, selection,
-                   commence_time, line, odds_decimal, pricing_method
+                   commence_time, line, odds_decimal, odds_decimal_net, pricing_method
             FROM ev_opportunity_log
-            WHERE closing_fair_probability IS NULL
+            WHERE finalized_at IS NULL
               AND commence_time <= ?
             -- Recent games are the ones with usable Pinnacle closing quotes.
             -- Oldest-first would keep re-reading the same unfinalizable rows.
@@ -513,6 +534,11 @@ def finalize_started_opportunities(
             closing_push = None
             clv_pct = None
 
+            effective_odds = (
+                opportunity["odds_decimal_net"]
+                if opportunity["odds_decimal_net"] is not None
+                else opportunity["odds_decimal"]
+            )
             if opportunity["pricing_method"] == "line-adjusted":
                 snapshots_by_scan: dict[str, list[sqlite3.Row]] = defaultdict(list)
                 for snapshot in snapshots:
@@ -557,7 +583,7 @@ def finalize_started_opportunities(
                     ]
                     closing_quote_time = max(used_times) if used_times else None
                     clv_pct = expected_value_with_push_pct(
-                        opportunity["odds_decimal"],
+                        effective_odds,
                         closing_win,
                         closing_lose,
                     )
@@ -614,16 +640,21 @@ def finalize_started_opportunities(
                             closing_lose = exact_estimate["lose_probability"]
                             closing_push = exact_estimate["push_probability"]
                             clv_pct = expected_value_with_push_pct(
-                                opportunity["odds_decimal"],
+                                effective_odds,
                                 closing_win,
                                 closing_lose,
                             )
                     if clv_pct is None:
                         clv_pct = (
-                            opportunity["odds_decimal"] * closing_probability - 1
+                            effective_odds * closing_probability - 1
                         ) * 100
 
             if closing_probability is None or closing_quote_time is None:
+                if (opportunity["commence_time"] or "") <= retire_before:
+                    conn.execute(
+                        "UPDATE ev_opportunity_log SET finalized_at = ? WHERE id = ?",
+                        (now_utc, opportunity["id"]),
+                    )
                 continue
             conn.execute(
                 """
@@ -702,3 +733,156 @@ def load_opportunity_log() -> pd.DataFrame:
             """,
             conn,
         )
+
+
+def record_game_results(results: list[dict]) -> int:
+    """Upsert completed game scores for automated outcome backtesting."""
+    if not results:
+        return 0
+    init_db()
+    settled_at = _now_utc_iso()
+    rows = [
+        (
+            str(item.get("sport") or ""),
+            str(item.get("event_id") or ""),
+            str(item.get("home_team") or ""),
+            str(item.get("away_team") or ""),
+            item.get("home_score"),
+            item.get("away_score"),
+            1 if item.get("completed", True) else 0,
+            str(item.get("settled_at") or settled_at),
+            str(item.get("source") or ""),
+        )
+        for item in results
+        if item.get("sport") and item.get("event_id")
+    ]
+    if not rows:
+        return 0
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        conn.executemany(
+            """
+            INSERT INTO game_results (
+                sport, event_id, home_team, away_team, home_score, away_score,
+                completed, settled_at, source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(sport, event_id) DO UPDATE SET
+                home_team = COALESCE(NULLIF(excluded.home_team, ''), game_results.home_team),
+                away_team = COALESCE(NULLIF(excluded.away_team, ''), game_results.away_team),
+                home_score = excluded.home_score,
+                away_score = excluded.away_score,
+                completed = excluded.completed,
+                settled_at = excluded.settled_at,
+                source = excluded.source
+            """,
+            rows,
+        )
+    return len(rows)
+
+
+def _normalize_team_text(value: str) -> str:
+    """Normalize book/PropLine team spellings for fail-closed side matching.
+
+    Books use ``North Dakota St.`` where scores use ``North Dakota State
+    Bison``; punctuation and ``St./Saint`` versus ``State`` must not turn a
+    settled bet into an ungradable row.
+    """
+    text = re.sub(r"[^\w\s]", " ", (value or "").strip().casefold())
+    text = re.sub(r"\s+", " ", text).strip()
+    words = []
+    for word in text.split():
+        if word in {"st", "saint"}:
+            word = "state"
+        words.append(word)
+    return " ".join(words)
+
+
+def _match_team_side(selection: str, home_team: str, away_team: str) -> str | None:
+    sel = _normalize_team_text(selection)
+    home = _normalize_team_text(home_team)
+    away = _normalize_team_text(away_team)
+    if not sel or not home or not away:
+        return None
+    if sel == home:
+        return "home"
+    if sel == away:
+        return "away"
+    if sel in home and sel not in away:
+        return "home"
+    if sel in away and sel not in home:
+        return "away"
+    if home in sel and away not in sel:
+        return "home"
+    if away in sel and home not in sel:
+        return "away"
+    return None
+
+
+def grade_bet_outcome(
+    market_key: str,
+    market_label: str,
+    selection: str,
+    line: float | None,
+    odds_decimal: float,
+    home_team: str,
+    away_team: str,
+    home_score: float,
+    away_score: float,
+    team_scope: str = "",
+) -> tuple[str, float] | None:
+    """Return ``(status, unit_pl)`` for a settled game, or None if ungradable."""
+    if home_score is None or away_score is None or odds_decimal <= 1.0:
+        return None
+    base_market = (market_key or "").split(":", 1)[0].strip().casefold()
+    label = (market_label or "").strip().casefold()
+    if not base_market:
+        if "moneyline" in label or label == "h2h":
+            base_market = "h2h"
+        elif "spread" in label:
+            base_market = "spreads"
+        elif "total" in label:
+            base_market = "totals"
+
+    if base_market == "h2h":
+        side = _match_team_side(selection, home_team, away_team)
+        if side is None:
+            return None
+        diff = (home_score - away_score) if side == "home" else (away_score - home_score)
+    elif base_market == "spreads":
+        if line is None:
+            return None
+        side = _match_team_side(selection, home_team, away_team)
+        if side is None:
+            return None
+        diff = (
+            (home_score + float(line) - away_score)
+            if side == "home"
+            else (away_score + float(line) - home_score)
+        )
+    elif base_market == "totals":
+        if line is None:
+            return None
+        if team_scope or "team)" in label:
+            scope = team_scope
+            if not scope and "(" in label and "team)" in label:
+                scope = label.split("(", 1)[1].rsplit("team)", 1)[0].strip()
+            side = _match_team_side(scope, home_team, away_team)
+            if side is None:
+                return None
+            total_points = home_score if side == "home" else away_score
+        else:
+            total_points = home_score + away_score
+        sel = (selection or "").strip().casefold()
+        if sel.startswith("over"):
+            diff = total_points - float(line)
+        elif sel.startswith("under"):
+            diff = float(line) - total_points
+        else:
+            return None
+    else:
+        return None
+
+    if abs(diff) <= 1e-9:
+        return ("Push", 0.0)
+    if diff > 0:
+        return ("Won", float(odds_decimal) - 1.0)
+    return ("Lost", -1.0)

@@ -684,6 +684,100 @@ class AlertLedgerTests(unittest.TestCase):
         self.assertEqual(done, 1)
         self.assertEqual(database.finalize_started_opportunities(now), 1)
 
+    def test_finalize_uses_net_odds_for_clv(self):
+        opportunity = {
+            "sport": "NBA",
+            "event_id": "game-net",
+            "matchup": "Home vs Away",
+            "kickoff": "2026-01-01T13:00:00Z",
+            "market": "Moneyline",
+            "market_key": "h2h",
+            "period": "",
+            "team": "",
+            "selection": "Home",
+            "sportsbook": "ProphetX",
+            "bookmaker_key": "prophetx",
+            "line": None,
+            "odds_american": 100,
+            "odds_decimal": 2.0,
+            "odds_decimal_net": 1.98,
+            "fair_probability": 0.52,
+            "ev_pct": 2.96,
+            "kelly_stake": 10.0,
+            "pinnacle_american_this_side": -108,
+            "pinnacle_american_other_side": -102,
+            "pinnacle_overround": 1.02,
+            "pinnacle_quote_time": "2026-01-01T12:59:30Z",
+            "book_quote_time": "2026-01-01T12:59:30Z",
+            "flags": "",
+        }
+        snapshot = {
+            "sport": "NBA",
+            "event_id": "game-net",
+            "market_key": "h2h",
+            "period": "",
+            "team": "",
+            "selection": "Home",
+            "point": None,
+            "kickoff": "2026-01-01T13:00:00Z",
+            "fair_probability": 0.50,
+            "pinnacle_american": 100,
+            "pinnacle_decimal": 2.0,
+            "overround": 1.02,
+            "quote_time": "2026-01-01T12:59:30Z",
+        }
+        database.log_scan("scan-net", "2026-01-01T12:59:35Z", [opportunity], [snapshot])
+        now = datetime(2026, 1, 1, 13, 0, 1, tzinfo=timezone.utc)
+        self.assertEqual(database.finalize_started_opportunities(now), 1)
+        row = database.load_opportunity_log().iloc[0]
+        self.assertAlmostEqual(row["clv_pct"], (1.98 * 0.50 - 1.0) * 100.0, places=4)
+
+    def test_grade_bet_outcome_markets(self):
+        self.assertEqual(
+            database.grade_bet_outcome("h2h", "Moneyline", "Home", None, 2.1, "Home", "Away", 105, 100),
+            ("Won", 1.1),
+        )
+        self.assertEqual(
+            database.grade_bet_outcome("spreads", "Spread -4.5", "Home", -4.5, 1.91, "Home", "Away", 104, 100),
+            ("Lost", -1.0),
+        )
+        self.assertEqual(
+            database.grade_bet_outcome("totals", "Total 200", "Over", 200.0, 1.91, "Home", "Away", 100, 100),
+            ("Push", 0.0),
+        )
+        self.assertEqual(
+            database.grade_bet_outcome("totals", "Total 26.5 (Home team)", "Over", 26.5, 1.95, "Home", "Away", 28, 17),
+            ("Won", 0.95),
+        )
+
+    def test_team_side_matching_normalizes_punctuation_and_abbreviations(self):
+        self.assertEqual(
+            database._match_team_side(
+                "North Dakota St.", "North Dakota State Bison", "Drake Bulldogs"
+            ),
+            "home",
+        )
+        self.assertEqual(
+            database._match_team_side("Texas A&M", "Texas A&M Aggies", "Marquette"),
+            "home",
+        )
+        self.assertEqual(
+            database._match_team_side("St. John's", "Saint John's Red Storm", "Baylor"),
+            "home",
+        )
+        self.assertIsNone(
+            database._match_team_side("Baylor", "North Dakota State", "Drake")
+        )
+
+    def test_grade_bet_outcome_grades_abbreviated_team_name(self):
+        self.assertEqual(
+            database.grade_bet_outcome(
+                "h2h", "Moneyline", "North Dakota St.", None, 1.9,
+                "North Dakota State Bison", "Drake Bulldogs", 70, 82,
+            ),
+            ("Lost", -1.0),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
