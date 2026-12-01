@@ -9,7 +9,9 @@ reference book prices every player. This module instead:
    the *lower* fair win probability (the conservative side).
 3. Blends the books with sharp-weighted consensus, using a weighted median and
    an outlier clamp before averaging, then normalizes Over/Under back to 1.0.
-4. Prices each book's quote against that consensus, net of the book's own fee.
+4. Prices each alertable (NC-legal) book's quote against that consensus, net
+   of the book's own fee. Prop-only feeds shape the fair price but are never an
+   alert or stake target.
 
 The result feeds the existing worker alert pipeline; it never writes Pinnacle
 CLV snapshots.
@@ -228,6 +230,19 @@ def _book_weight(bookmaker_key: str, config=CONFIG) -> float:
 def _is_excluded_book(bookmaker_key: str, config=CONFIG) -> bool:
     key = bookmaker_key.casefold()
     return any(key == item.casefold() for item in config.prop_excluded_bookmakers)
+
+
+def _is_alertable_book(bookmaker_key: str, config=CONFIG) -> bool:
+    """True only for books the user can legally bet in NC.
+
+    Prop-only feeds still price the consensus, but an alert that names Kalshi,
+    Bovada, BetRivers, Unibet, or Underdog would not be actionable for this
+    account.
+    """
+    key = bookmaker_key.casefold()
+    return any(
+        key == item.casefold() for item in config.prop_alert_bookmakers
+    )
 
 
 def _net_decimal(quote: dict[str, Any], config=CONFIG) -> float:
@@ -552,6 +567,11 @@ def scan_prop_ev(
             for side in (_OVER, _UNDER):
                 quote = sides.get(side)
                 if quote is None:
+                    continue
+                # Prop-only feeds price the consensus above but can never be
+                # the alert/stake target.
+                if not _is_alertable_book(bookmaker_key, config):
+                    diagnostics["dropped"]["non_alertable_bookmaker"] += 1
                     continue
                 try:
                     gross_decimal = float(quote["odds_decimal"])

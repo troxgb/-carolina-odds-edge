@@ -1152,6 +1152,36 @@ class PlayerPropAndArbitrageSafetyTests(unittest.TestCase):
             arb["profit"],
         )
 
+    def test_player_prop_arbitrage_ignores_prop_only_feeds(self):
+        # Kalshi/Bovada/BetRivers/Unibet/Underdog price the +EV consensus but
+        # are not NC-legal alert targets, so they cannot be an arbitrage leg.
+        for book in ("Kalshi", "Bovada", "BetRivers", "Unibet", "Underdog"):
+            quotes = [
+                prop_quote("DraftKings", "Over", 2.2),
+                prop_quote(book, "Under", 2.2),
+            ]
+            self.assertEqual(
+                find_arbitrage_opportunities(
+                    quotes, 1000, rounding_step=1, now=NOW
+                ),
+                [],
+                f"{book} should not form an arbitrage leg",
+            )
+
+    def test_player_prop_arbitrage_still_pairs_legal_books(self):
+        quotes = [
+            prop_quote("DraftKings", "Over", 2.2),
+            prop_quote("BetMGM", "Under", 2.2),
+        ]
+        opportunities = find_arbitrage_opportunities(
+            quotes, 1000, rounding_step=1, now=NOW
+        )
+        self.assertEqual(len(opportunities), 1)
+        self.assertEqual(
+            {leg["sportsbook"] for leg in opportunities[0]["legs"]},
+            {"DraftKings", "BetMGM"},
+        )
+
     def test_player_prop_arbitrage_matches_over_and_under_at_same_line(self):
         quotes = [
             prop_quote("DraftKings", "Over", 2.2),

@@ -675,6 +675,20 @@ def _is_pinnacle_quote(quote: dict[str, Any], config=CONFIG) -> bool:
     )
 
 
+def is_prop_alert_book(quote: dict[str, Any], config=CONFIG) -> bool:
+    """True when a prop quote is from an NC-legal book we can bet/alert.
+
+    Prop-only feeds (Kalshi, Bovada, BetRivers, Unibet, Underdog) still feed
+    the consensus de-vig, but they must never appear as an alert target or an
+    arbitrage leg.
+    """
+    bookmaker_key = str(quote.get("bookmaker_key") or "").casefold()
+    return any(
+        bookmaker_key == name.casefold()
+        for name in config.prop_alert_bookmakers
+    )
+
+
 def is_player_prop_market_key(market_key: Any) -> bool:
     return str(market_key or "").split(":", 1)[0].casefold().startswith(
         PLAYER_PROP_PREFIX
@@ -1863,6 +1877,10 @@ def find_arbitrage_opportunities(
         if _is_pinnacle_quote(quote, config):
             continue
         if _is_milestone_quote(quote):
+            continue
+        # Prop-only feeds inform the +EV consensus elsewhere; they can never be
+        # an arbitrage leg because the user cannot place the bet there.
+        if is_player_prop_quote(quote) and not is_prop_alert_book(quote, config):
             continue
         sportsbook = str(quote.get("sportsbook") or "").strip()
         if not sportsbook:

@@ -40,6 +40,20 @@ class PropLineApiTests(unittest.TestCase):
             },
         )
 
+    def test_prop_alert_books_match_the_nc_legal_allowlist(self):
+        from scanner_config import CONFIG
+
+        self.assertEqual(
+            {name.casefold() for name in CONFIG.prop_alert_bookmakers},
+            set(APPROVED_BOOKMAKERS),
+        )
+        self.assertTrue(
+            all(
+                name.casefold() in dict(CONFIG.prop_book_weights)
+                for name in CONFIG.prop_alert_bookmakers
+            )
+        )
+
     def test_american_prices_and_invalid_values(self):
         self.assertAlmostEqual(american_to_decimal(-110), 1.9090909)
         self.assertEqual(american_to_decimal(150), 2.5)

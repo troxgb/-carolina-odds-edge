@@ -17,6 +17,7 @@ _DISPLAY = {
     "pinnacle": "Pinnacle",
     "draftkings": "DraftKings",
     "fanduel": "FanDuel",
+    "betmgm": "BetMGM",
     "prophetx": "ProphetX",
     "novig": "Novig",
     "kalshi": "Kalshi",
@@ -187,6 +188,55 @@ class PropScanTests(unittest.TestCase):
             1.0,
         )
 
+    def test_prop_only_feeds_price_consensus_but_are_never_alert_targets(self):
+        quotes = base_quotes() + [
+            prop_quote("kalshi", "Over", -105),
+            prop_quote("kalshi", "Under", -105),
+        ]
+        result = scan_prop_ev(quotes, now=NOW)
+        rows = result["opportunities"]
+        self.assertTrue(rows)
+        self.assertTrue(all(row["bookmaker_key"] != "kalshi" for row in rows))
+        self.assertTrue(
+            all(
+                row["bookmaker_key"]
+                in {
+                    "draftkings",
+                    "fanduel",
+                    "betmgm",
+                    "fanatics",
+                    "thescorebet",
+                    "novig",
+                    "prophetx",
+                }
+                for row in rows
+            )
+        )
+        over = next(
+            row
+            for row in rows
+            if row["bookmaker_key"] == "fanduel"
+            and row["selection"] == "Over"
+        )
+        self.assertEqual(over["consensus_book_count"], 4)
+        self.assertIn("kalshi", over["consensus_books"])
+        self.assertGreaterEqual(
+            result["diagnostics"]["dropped"]["non_alertable_bookmaker"], 1
+        )
+
+    def test_legal_third_tier_books_can_be_alert_targets(self):
+        result = scan_prop_ev(
+            base_quotes(third_book="betmgm", third_over=120, third_under=-150),
+            now=NOW,
+        )
+        self.assertTrue(
+            any(
+                row["bookmaker_key"] == "betmgm"
+                and row["selection"] == "Over"
+                for row in result["opportunities"]
+            )
+        )
+
     def test_odds_band_is_minus_250_to_plus_200_inclusive(self):
         high = scan_prop_ev(
             base_quotes(third_over=250, third_under=-400), now=NOW
@@ -265,42 +315,61 @@ class PropScanTests(unittest.TestCase):
         self.assertEqual(over["consensus_book_count"], 3)
 
     def test_underdog_requires_a_clean_payout_multiplier(self):
-        quotes = base_quotes(third_book="underdog", third_over=120, third_under=-150)
-        for quote in quotes:
-            if quote["bookmaker_key"] == "underdog":
-                quote["payout_multiplier"] = 1.0
-        clean = scan_prop_ev(quotes, now=NOW)
-        self.assertTrue(
-            any(row["bookmaker_key"] == "underdog" for row in clean["opportunities"])
-        )
+        def with_underdog(multiplier):
+            return base_quotes() + [
+                prop_quote(
+                    "underdog", "Over", 120, payout_multiplier=multiplier
+                ),
+                prop_quote(
+                    "underdog", "Under", -150, payout_multiplier=multiplier
+                ),
+            ]
 
-        for quote in quotes:
-            if quote["bookmaker_key"] == "underdog":
-                quote["payout_multiplier"] = (
-                    1.17 if quote["selection"] == "Over" else 0.85
-                )
-        boosted = scan_prop_ev(quotes, now=NOW)
+        clean = scan_prop_ev(with_underdog(1.0), now=NOW)
+        over = next(
+            row
+            for row in clean["opportunities"]
+            if row["bookmaker_key"] == "fanduel"
+            and row["selection"] == "Over"
+        )
+        # Underdog prices the consensus but is never the alert target.
+        self.assertEqual(over["consensus_book_count"], 4)
+        self.assertIn("underdog", over["consensus_books"])
         self.assertFalse(
             any(
                 row["bookmaker_key"] == "underdog"
-                for row in boosted["opportunities"]
+                for row in clean["opportunities"]
             )
         )
+
+        boosted = scan_prop_ev(with_underdog(1.17), now=NOW)
+        over = next(
+            row
+            for row in boosted["opportunities"]
+            if row["bookmaker_key"] == "fanduel"
+            and row["selection"] == "Over"
+        )
+        self.assertEqual(over["consensus_book_count"], 3)
+        self.assertNotIn("underdog", over["consensus_books"])
         self.assertGreaterEqual(
             boosted["diagnostics"]["dropped"]["underdog_boosted"], 1
         )
 
     def test_missing_payout_multiplier_is_not_treated_as_clean(self):
-        quotes = base_quotes(third_book="underdog", third_over=120, third_under=-150)
-        for quote in quotes:
-            if quote["bookmaker_key"] == "underdog":
-                quote.pop("payout_multiplier", None)
+        quotes = base_quotes() + [
+            prop_quote("underdog", "Over", 120),
+            prop_quote("underdog", "Under", -150),
+        ]
         result = scan_prop_ev(quotes, now=NOW)
-        self.assertFalse(
-            any(
-                row["bookmaker_key"] == "underdog"
-                for row in result["opportunities"]
-            )
+        over = next(
+            row
+            for row in result["opportunities"]
+            if row["bookmaker_key"] == "fanduel"
+            and row["selection"] == "Over"
+        )
+        self.assertNotIn("underdog", over["consensus_books"])
+        self.assertGreaterEqual(
+            result["diagnostics"]["dropped"]["underdog_boosted"], 1
         )
 
     def test_prizepicks_is_excluded(self):

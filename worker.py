@@ -71,6 +71,7 @@ from scanner_logic import (
     _parse_utc,
     find_arbitrage_opportunities,
     is_player_prop_quote,
+    is_prop_alert_book,
     scan_pinnacle_ev,
     size_arbitrage_stakes,
 )
@@ -2275,6 +2276,12 @@ def run_worker(
         if ev < ev_floor_for(opportunity, min_ev):
             continue
         if max_ev is not None and ev > max_ev:
+            continue
+        # Final gate: a prop alert must name an NC-legal book. Prop-only feeds
+        # shape the consensus price but are never a bet target.
+        if is_player_prop_quote(opportunity) and not is_prop_alert_book(
+            opportunity, scanner_cfg
+        ):
             continue
         if not in_ev_odds_range(opportunity):
             continue

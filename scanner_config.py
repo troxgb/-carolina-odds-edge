@@ -156,6 +156,9 @@ class ScannerConfig:
         ("kalshi", 1.50),
         ("fanduel", 1.25),
         ("draftkings", 1.00),
+        ("betmgm", 1.00),
+        ("fanatics", 1.00),
+        ("thescorebet", 1.00),
         ("betrivers", 1.00),
         ("bovada", 1.00),
         ("unibet", 1.00),
@@ -166,6 +169,20 @@ class ScannerConfig:
         "caesars",
         "bet365",
         "circa",
+    )
+    # Books we may actually alert on and stake at: the NC-legal approved set.
+    # Prop-only feeds (Kalshi, Bovada, BetRivers, Unibet, Underdog) still price
+    # the consensus and de-vig, but they are never an alert target or an
+    # arbitrage leg. Keep this in sync with ``propline_api.APPROVED_BOOKMAKERS``
+    # (a test enforces the match). Pinnacle is the sharp anchor only.
+    prop_alert_bookmakers: tuple[str, ...] = (
+        "draftkings",
+        "fanduel",
+        "betmgm",
+        "fanatics",
+        "thescorebet",
+        "novig",
+        "prophetx",
     )
 
     # --- Player props (arbitrage markets) -----------------------------------
