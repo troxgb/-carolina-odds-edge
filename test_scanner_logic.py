@@ -756,6 +756,19 @@ class BookFeeTests(unittest.TestCase):
         self.assertAlmostEqual(by_book["FanDuel"]["ev_pct"], 25.0)
         self.assertAlmostEqual(by_book["FanDuel"]["odds_decimal_net"], 2.5)
 
+    def test_feed_net_price_is_not_double_charged(self):
+        # DraftKings is configured with a 10% fee, but the quote also carries
+        # PropLine's own post-fee price implying only 5%. The feed price must
+        # win, so EV reflects 2.425 rather than 2.35 (a double charge).
+        quotes = two_way_quotes(book_a=2.5)
+        for item in quotes:
+            if item["sportsbook"] == "DraftKings":
+                item["odds_decimal_net"] = 2.425
+        result = scan_pinnacle_ev(quotes, config=self._fee_config(), now=NOW)
+        row = next(r for r in result["opportunities"] if r["sportsbook"] == "DraftKings")
+        self.assertAlmostEqual(row["odds_decimal_net"], 2.425)
+        self.assertAlmostEqual(row["ev_pct"], 21.25)
+
     def test_fee_reduces_kelly_stake_through_net_odds(self):
         plain = scan_pinnacle_ev(two_way_quotes(book_a=2.5), now=NOW)
         feed = scan_pinnacle_ev(

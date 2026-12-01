@@ -39,6 +39,11 @@ class ScannerConfig:
     executable_odds_probe_stake: float = 100.0
     include_book_ids: bool = False
     include_links: bool = False
+    # Ask PropLine for post-fee prices on exchange/prediction books. This is
+    # additive: `price` stays the quoted price and `price_after_fees` is added.
+    # The scanner prefers `price_after_fees` and only falls back to book_fee_pct
+    # when a book does not report one, so fees are never applied twice.
+    include_fees: bool = True
     max_pinnacle_overround: float = 1.06
     bankroll: float = 1000.0
     kelly_fraction: float = 0.25
@@ -79,11 +84,13 @@ class ScannerConfig:
     book_fee_pct: tuple[tuple[str, float], ...] = (
         ("DraftKings", 0.0),
         ("FanDuel", 0.0),
+        # Fallback only. With includeFees=true the parser stores PropLine's own
+        # price_after_fees and the scanner derives the fee from that pair, so
+        # these values are used solely when a book does not report a net price.
         # ProphetX charges 2% of NET WINNINGS on pre-game straight contracts.
-        # net_decimal_odds() models exactly that (fee on profit, not on stake).
-        # Novig charges $0 on pre-game straights; its 0.06 x P x (1-P) per
-        # contract taker fee only applies to live/futures trades, which this
-        # scanner never requests (mode="upcoming").
+        # Novig charges $0 pregame and 0.06 x P x (1-P) in play; PropLine's
+        # price_after_fees already reflects the exact rule, so no flat fee is
+        # guessed here.
         ("ProphetX", 0.02),
         ("Novig", 0.0),
     )

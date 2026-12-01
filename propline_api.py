@@ -128,15 +128,31 @@ def _key_fingerprint(api_key: str) -> str:
 
 
 def load_api_key_pair() -> tuple[str, str]:
-    """Load the two rotating PropLine keys, falling back to the legacy key."""
+    """Load the two rotating PropLine keys.
+
+    Precedence: ``PROPLINE_API_KEYS`` (comma-separated) fills in unspecified
+    slots, then the dedicated ``PROPLINE_API_KEY_1``/``PROPLINE_API_KEY_2``
+    variables win, and the single legacy key is the last resort.
+    """
+    combined = [
+        part.strip()
+        for part in os.getenv("PROPLINE_API_KEYS", "").split(",")
+        if part.strip()
+    ]
     key_1 = os.getenv("PROPLINE_API_KEY_1", "").strip()
     key_2 = os.getenv("PROPLINE_API_KEY_2", "").strip()
     legacy = os.getenv("PROPLINE_API_KEY", "").strip()
 
+    if not key_1 and combined:
+        key_1 = combined[0]
+    if not key_2 and len(combined) > 1:
+        key_2 = combined[1]
     if not key_1:
         key_1 = legacy
     if not key_2 and legacy and legacy != key_1:
         key_2 = legacy
+    if key_2 == key_1:
+        key_2 = ""
     return key_1, key_2
 
 
@@ -789,6 +805,13 @@ def parse_odds_payload(
                     elif not player_prop:
                         expected = sorted(observed)
 
+                    # PropLine adds `price_after_fees` (American) when
+                    # includeFees=true, and a `fee_rule` on the bookmaker block.
+                    # Keep both so the scanner can use the exchange's own
+                    # post-fee price instead of re-deriving it from a flat fee.
+                    net_american = outcome.get("price_after_fees")
+                    net_decimal = american_to_decimal(net_american)
+
                     # Only build the fields downstream consumers read. The VPS
                     # has 1 GB of RAM, so every unused key across ~130k quotes
                     # per scan costs real memory and swap.
@@ -813,6 +836,9 @@ def parse_odds_payload(
                         "bookmaker_key": bookmaker_key,
                         "odds_american": outcome.get("price"),
                         "odds_decimal": decimal_odds,
+                        "odds_american_net": net_american,
+                        "odds_decimal_net": net_decimal,
+                        "fee_rule": bookmaker.get("fee_rule"),
                         "price_format": "american",
                         "liquidity": outcome.get("liquidity"),
                         "liquidity_updated_at": outcome.get(
@@ -879,6 +905,8 @@ def _fetch_sport(
         }
         if CONFIG.include_depth:
             params["includeDepth"] = "true"
+        if CONFIG.include_fees:
+            params["includeFees"] = "true"
         if CONFIG.include_book_ids:
             params["includeBookIds"] = "true"
         if CONFIG.include_links:

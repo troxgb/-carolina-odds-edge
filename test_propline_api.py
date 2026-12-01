@@ -13,6 +13,7 @@ from propline_api import (
     american_to_decimal,
     fetch_scores,
     get_rotating_api_keys,
+    load_api_key_pair,
     load_quota_state,
     parse_odds_payload,
     record_quota,
@@ -129,6 +130,56 @@ class PropLineApiTests(unittest.TestCase):
         self.assertEqual(
             quotes[0]["liquidity_updated_at"], "2026-11-13T10:00:00Z"
         )
+        # Books without a fee do not report a post-fee price.
+        self.assertIsNone(quotes[0]["odds_decimal_net"])
+        self.assertIsNone(quotes[0]["odds_american_net"])
+        self.assertIsNone(quotes[0]["fee_rule"])
+
+    def test_parser_keeps_post_fee_price_and_fee_rule(self):
+        fee_rule = "0.03 x price x (1 - price) (pregame)"
+        events = [
+            {
+                "id": "event-novig",
+                "home_team": "Home",
+                "away_team": "Away",
+                "bookmakers": [
+                    {
+                        "key": "novig",
+                        "fee_rule": fee_rule,
+                        "markets": [
+                            {
+                                "key": "totals",
+                                "line_type": "main",
+                                "outcomes": [
+                                    {
+                                        "name": "Over",
+                                        "price": 178,
+                                        "price_after_fees": 166,
+                                        "point": 44.5,
+                                    },
+                                    {
+                                        "name": "Under",
+                                        "price": -220,
+                                        "price_after_fees": -232,
+                                        "point": 44.5,
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+
+        quotes = parse_odds_payload(events, "NBA")
+        over = next(quote for quote in quotes if quote["selection"] == "Over")
+
+        # The quoted price is unchanged; the net price sits alongside it.
+        self.assertEqual(over["odds_american"], 178)
+        self.assertAlmostEqual(over["odds_decimal"], 2.78)
+        self.assertEqual(over["odds_american_net"], 166)
+        self.assertAlmostEqual(over["odds_decimal_net"], 2.66)
+        self.assertEqual(over["fee_rule"], fee_rule)
 
     def test_parser_drops_suspended_markets_and_pregame_only_books(self):
         events = [
@@ -740,6 +791,7 @@ class PropLineApiTests(unittest.TestCase):
                 ),
                 "max_age": 60,
                 "includeDepth": "true",
+                "includeFees": "true",
             },
         )
         self.assertEqual(
@@ -962,6 +1014,19 @@ class PropLineApiTests(unittest.TestCase):
             self.assertEqual(
                 get_rotating_api_keys(afternoon), ["key_two", "key_one"]
             )
+
+    def test_combined_api_keys_variable_is_parsed(self):
+        with patch.dict(
+            os.environ, {"PROPLINE_API_KEYS": "key_a, key_b"}, clear=True
+        ):
+            self.assertEqual(load_api_key_pair(), ("key_a", "key_b"))
+        # Dedicated variables win over the combined list.
+        with patch.dict(
+            os.environ,
+            {"PROPLINE_API_KEYS": "key_a,key_b", "PROPLINE_API_KEY_1": "key_c"},
+            clear=True,
+        ):
+            self.assertEqual(load_api_key_pair(), ("key_c", "key_b"))
 
     def test_select_api_keys_prefers_the_key_with_more_remaining(self):
         afternoon = datetime(2026, 1, 1, 18, 0, tzinfo=timezone.utc)

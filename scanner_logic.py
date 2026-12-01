@@ -46,11 +46,39 @@ def net_decimal_odds(decimal_odds: float, fee: float) -> float:
     return 1 + (decimal_odds - 1) * (1 - fee)
 
 
+def _quote_fee_fraction(quote: dict[str, Any], config=CONFIG) -> float:
+    """Fee fraction to apply to a quote's gross price, without double-charging.
+
+    When ``includeFees=true``, PropLine reports ``price_after_fees`` and the
+    parser stores it as ``odds_decimal_net``. Deriving the fee fraction from
+    the gross/net pair means the feed's own net price wins and ``book_fee_pct``
+    is only consulted for books that do not report one. That keeps a 2% ProphetX
+    or 3% Novig fee from being applied twice.
+    """
+    sportsbook = str(quote.get("sportsbook") or "")
+    gross = quote.get("odds_decimal")
+    net = quote.get("odds_decimal_net")
+    try:
+        gross_decimal = float(gross)
+        net_decimal = float(net)
+    except (TypeError, ValueError):
+        return _book_fee_fraction(sportsbook, config)
+    if (
+        not isfinite(gross_decimal)
+        or not isfinite(net_decimal)
+        or gross_decimal <= 1.0
+        or net_decimal <= 1.0
+        or net_decimal >= gross_decimal
+    ):
+        return _book_fee_fraction(sportsbook, config)
+    return max(0.0, 1.0 - (net_decimal - 1.0) / (gross_decimal - 1.0))
+
+
 def _net_quote_decimal_odds(quote: dict[str, Any], config=CONFIG) -> float:
     """Decimal odds a quote actually pays after that bookmaker's fee."""
     return net_decimal_odds(
         float(quote["odds_decimal"]),
-        _book_fee_fraction(str(quote.get("sportsbook") or ""), config),
+        _quote_fee_fraction(quote, config),
     )
 
 
@@ -1102,7 +1130,7 @@ def scan_pinnacle_ev(
 
         try:
             decimal_odds = float(quote["odds_decimal"])
-            fee = _book_fee_fraction(str(quote.get("sportsbook") or ""), config)
+            fee = _quote_fee_fraction(quote, config)
             ev_decimal = net_decimal_odds(decimal_odds, fee)
             if line_pricing is None:
                 win_probability = fair_probability
