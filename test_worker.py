@@ -483,7 +483,15 @@ class WorkerTests(unittest.TestCase):
     def test_save_and_load_cached_odds(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             file_path = os.path.join(tmpdir, "cached_odds.json")
-            quotes = [{"event_id": "1", "odds_decimal": 2.0}]
+            quotes = [
+                {
+                    "event_id": "1",
+                    "odds_decimal": 2.0,
+                    "odds_american_net": 166,
+                    "odds_decimal_net": 2.66,
+                    "fee_rule": "0.03 x price x (1 - price)",
+                }
+            ]
             opps = [{"event_id": "1", "ev_pct": 5.0}]
             arbs = [{"event_id": "1", "profit": 20.0}]
             now = datetime.now(timezone.utc)
@@ -495,6 +503,12 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(len(loaded["opportunities"]), 1)
             self.assertEqual(len(loaded["arbitrage"]), 1)
             self.assertEqual(loaded["sports"], ["NBA"])
+            # Post-fee fields must survive the cache trim for CLV/display.
+            self.assertEqual(loaded["quotes"][0]["odds_decimal_net"], 2.66)
+            self.assertEqual(loaded["quotes"][0]["odds_american_net"], 166)
+            self.assertEqual(
+                loaded["quotes"][0]["fee_rule"], "0.03 x price x (1 - price)"
+            )
 
     def test_run_worker_e2e_flow_with_ev_and_arbitrage(self):
         with tempfile.TemporaryDirectory() as tmpdir:

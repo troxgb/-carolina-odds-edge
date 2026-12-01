@@ -1126,6 +1126,7 @@ _QUOTE_CACHE_FIELDS = frozenset({
     "sport", "event_id", "matchup", "kickoff", "is_live", "completed",
     "market", "market_key", "period", "team", "point", "expected_outcomes",
     "selection", "sportsbook", "bookmaker_key", "odds_american", "odds_decimal",
+    "odds_american_net", "odds_decimal_net", "fee_rule",
     "price_format", "liquidity", "liquidity_updated_at", "last_update",
     "last_change_at", "last_seen_at", "book_updated_at",
     "is_player_prop", "player_id", "player_name", "line_type",
