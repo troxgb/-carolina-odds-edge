@@ -299,18 +299,36 @@ def select_api_keys(
     failover_threshold: int = CONFIG.quota_failover_threshold,
 ) -> list[str]:
     """
-    Return rotating keys with the secondary promoted when the primary is low.
+    Return the configured keys ordered by remaining daily quota.
 
-    The persisted state is checked before a scan, so an active key below the
-    failover threshold never becomes the primary for that scan.
+    PropLine resets every key at 00:00 UTC, so the cached ``remaining`` values
+    are directly comparable across keys and a key with more left is always the
+    better primary. This matters because traffic is not spread evenly across
+    the clock: the 12:00-24:00 UTC half carries the ET ramp and the first
+    evening prime hours. A fixed half-day rotation hands that whole block to
+    one key, which is how a key reaches its daily cap mid-prime while the
+    other still has hundreds of requests left.
+
+    ``failover_threshold`` is kept for callers that still pass it, but ordering
+    by remaining makes a separate low-quota promotion unnecessary.
     """
+    del failover_threshold  # ordering by remaining subsumes the threshold
     keys = get_rotating_api_keys(now)
     if len(keys) < 2:
         return keys
-    remaining = remaining_quota_for_key(keys[0], quota_state_file)
-    if remaining is not None and remaining < failover_threshold:
-        return [keys[1], keys[0]]
-    return keys
+    clock_order = {key: index for index, key in enumerate(keys)}
+    remaining = {
+        key: remaining_quota_for_key(key, quota_state_file, now) for key in keys
+    }
+
+    def rank(key: str) -> tuple[int, int]:
+        left = remaining[key]
+        # An unknown count means the key has not been charged in this window
+        # yet, so treat it as full. ``sorted`` keeps the UTC half-day order for
+        # exact ties, which avoids flip-flopping between equal keys.
+        return (-(left if left is not None else 10**9), clock_order[key])
+
+    return sorted(keys, key=rank)
 
 
 # ---------------------------------------------------------------------------

@@ -382,6 +382,107 @@ def get_api_key(now: datetime | None = None) -> str:
     return keys[0] if keys else ""
 
 
+def plan_cycle_budget(
+    keys: list[str],
+    scan_sports: list[str],
+    now_utc: datetime,
+    quota_state_file: str | None,
+    *,
+    config=CONFIG,
+) -> dict[str, Any]:
+    """Decide which sports and auxiliary fetches fit in today's quota budget.
+
+    Cron cadence is fixed, but its cost is not free: one bulk odds request per
+    active sport, plus cached injuries/events/scores. This planner reads only
+    the persisted quota state and cache timestamps, so it can run before any
+    network call and trim or skip a cycle instead of spending the last
+    requests and taking a 429 in the middle of the slate.
+    """
+    if not scan_sports:
+        return {
+            "skipped": False,
+            "reason": "",
+            "sports": [],
+            "allow_injuries": False,
+            "allow_scores": False,
+            "available": 0,
+            "reserve": 0,
+        }
+
+    per_key_budget = max(1, int(config.quota_daily_budget_per_key))
+    available = 0
+    for key in keys:
+        remaining = remaining_quota_for_key(key, quota_state_file, now_utc)
+        if remaining is None:
+            available += per_key_budget
+        else:
+            available += max(0, min(int(remaining), per_key_budget))
+
+    et_now = now_utc.astimezone(ET_ZONE)
+    reserve = (
+        int(config.quota_prime_reserve_requests)
+        if 12 <= et_now.hour < 17
+        else 0
+    )
+    available = max(0, available - reserve)
+
+    scores_due = (
+        _load_cached_json(GAME_RESULTS_CACHE_FILE, GAME_RESULTS_CACHE_TTL_SECONDS)
+        is None
+    )
+    injuries_due = [
+        sport
+        for sport in scan_sports
+        if _load_cached_json(f"injuries_cache_{sport}.json", 3600) is None
+    ]
+    allow_injuries = bool(injuries_due)
+    allow_scores = scores_due
+    aux_cost = (len(AUTO_INCLUDE_SPORTS) if allow_scores else 0) + (
+        len(injuries_due) if allow_injuries else 0
+    )
+
+    if available < 1:
+        return {
+            "skipped": True,
+            "reason": "daily request budget exhausted",
+            "sports": [],
+            "allow_injuries": False,
+            "allow_scores": False,
+            "available": available,
+            "reserve": reserve,
+        }
+
+    odds_room = available - aux_cost
+    if odds_room < 1 and aux_cost:
+        # Sports carry the alert value; drop the optional refreshes first.
+        allow_injuries = False
+        allow_scores = False
+        aux_cost = 0
+        odds_room = available
+
+    allowed_sports = scan_sports[: max(0, min(len(scan_sports), int(odds_room)))]
+    if not allowed_sports:
+        return {
+            "skipped": True,
+            "reason": f"needs {max(aux_cost, 1)} requests, only {available} available",
+            "sports": [],
+            "allow_injuries": False,
+            "allow_scores": False,
+            "available": available,
+            "reserve": reserve,
+        }
+
+    return {
+        "skipped": False,
+        "reason": "",
+        "sports": allowed_sports,
+        "allow_injuries": allow_injuries,
+        "allow_scores": allow_scores,
+        "available": available,
+        "reserve": reserve,
+    }
+
+
 def get_telegram_credentials() -> tuple[str, str]:
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -1938,8 +2039,42 @@ def run_worker(
             "arb_alerts_sent": 0,
         }
 
+    # Quota gate: decide what this cycle can afford before any request leaves
+    # the box. This is the worker-side counterpart to the cron cadence, and it
+    # is what keeps a 12:00-24:00 UTC key from dying mid-prime while the other
+    # key still has hundreds of requests left.
+    budget_plan = plan_cycle_budget(
+        keys_to_use, scan_sports, now_utc, quota_state_file
+    )
+    if budget_plan["skipped"]:
+        print(
+            f"Quota gate: skipping cycle ({budget_plan['reason']}; "
+            f"available={budget_plan['available']}, "
+            f"reserve={budget_plan['reserve']}).",
+            file=sys.stderr,
+        )
+        return {
+            "success": True,
+            "quotes_fetched": 0,
+            "eligible_opportunities": 0,
+            "eligible_arbitrages": 0,
+            "ev_alerts_sent": 0,
+            "arb_alerts_sent": 0,
+            "tracked_bets": 0,
+            "quota_skipped": True,
+            "sports_skipped": False,
+        }
+    if len(budget_plan["sports"]) < len(scan_sports):
+        print(
+            f"Quota gate: scanning {len(budget_plan['sports'])} of "
+            f"{len(scan_sports)} sports "
+            f"({budget_plan['available']} requests available, "
+            f"{budget_plan['reserve']} held for prime)."
+        )
+        scan_sports = budget_plan["sports"]
+
     # Free-tier scores, cached for a day. Never write the results DB in dry-run.
-    if not dry_run:
+    if not dry_run and budget_plan["allow_scores"]:
         refresh_game_results(keys_to_use[0])
 
     if not scan_sports:
@@ -2018,11 +2153,15 @@ def run_worker(
     if skip_statuses:
         from concurrent.futures import ThreadPoolExecutor as _TPE
 
+        # Charge auxiliary calls to the key that just served the odds fetch, so
+        # primary-key bookkeeping does not leave the fallback key idle.
+        aux_key = active_key or (keys_to_use[0] if keys_to_use else "")
+
         def _fetch_one_injury(sport: str) -> list[dict[str, Any]]:
             cache_path = f"injuries_cache_{sport}.json"
             cached = _load_cached_json(cache_path, 3600)
             if cached is None:
-                players = fetch_injuries(sport, keys_to_use[0] if keys_to_use else "")
+                players = fetch_injuries(sport, aux_key)
                 _save_cached_json(cache_path, {"players": players})
             else:
                 players = cached.get("players", [])

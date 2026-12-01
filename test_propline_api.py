@@ -18,6 +18,7 @@ from propline_api import (
     record_quota,
     remaining_quota_for_key,
     run_api,
+    select_api_keys,
     sport_markets,
 )
 
@@ -961,6 +962,75 @@ class PropLineApiTests(unittest.TestCase):
             self.assertEqual(
                 get_rotating_api_keys(afternoon), ["key_two", "key_one"]
             )
+
+    def test_select_api_keys_prefers_the_key_with_more_remaining(self):
+        afternoon = datetime(2026, 1, 1, 18, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            quota_file = os.path.join(tmpdir, "quota_state.json")
+            future = int((afternoon + timedelta(hours=4)).timestamp())
+            # The UTC-half primary (key_two) is nearly exhausted while the
+            # secondary still has plenty, so remaining must win over the clock.
+            record_quota(
+                "key_two",
+                {"X-Daily-Remaining": "11", "X-Daily-Reset": str(future)},
+                quota_file,
+                now=afternoon,
+            )
+            record_quota(
+                "key_one",
+                {"X-Daily-Remaining": "640", "X-Daily-Reset": str(future)},
+                quota_file,
+                now=afternoon,
+            )
+            with patch.dict(
+                os.environ,
+                {"PROPLINE_API_KEY_1": "key_one", "PROPLINE_API_KEY_2": "key_two"},
+                clear=True,
+            ):
+                ordered = select_api_keys(afternoon, quota_file)
+        self.assertEqual(ordered, ["key_one", "key_two"])
+
+    def test_select_api_keys_keeps_clock_order_when_remaining_ties(self):
+        afternoon = datetime(2026, 1, 1, 18, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            quota_file = os.path.join(tmpdir, "quota_state.json")
+            future = int((afternoon + timedelta(hours=4)).timestamp())
+            for key in ("key_one", "key_two"):
+                record_quota(
+                    key,
+                    {"X-Daily-Remaining": "500", "X-Daily-Reset": str(future)},
+                    quota_file,
+                    now=afternoon,
+                )
+            with patch.dict(
+                os.environ,
+                {"PROPLINE_API_KEY_1": "key_one", "PROPLINE_API_KEY_2": "key_two"},
+                clear=True,
+            ):
+                ordered = select_api_keys(afternoon, quota_file)
+        # 18:00 UTC means key_two is the clock primary and wins the tie.
+        self.assertEqual(ordered, ["key_two", "key_one"])
+
+    def test_select_api_keys_treats_unknown_remaining_as_full(self):
+        afternoon = datetime(2026, 1, 1, 18, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            quota_file = os.path.join(tmpdir, "quota_state.json")
+            future = int((afternoon + timedelta(hours=4)).timestamp())
+            # key_two has a low count cached for this window; key_one was never
+            # charged, so its unknown count should be treated as a full budget.
+            record_quota(
+                "key_two",
+                {"X-Daily-Remaining": "11", "X-Daily-Reset": str(future)},
+                quota_file,
+                now=afternoon,
+            )
+            with patch.dict(
+                os.environ,
+                {"PROPLINE_API_KEY_1": "key_one", "PROPLINE_API_KEY_2": "key_two"},
+                clear=True,
+            ):
+                ordered = select_api_keys(afternoon, quota_file)
+        self.assertEqual(ordered, ["key_one", "key_two"])
 
     def test_expired_quota_window_is_not_treated_as_exhausted(self):
         with tempfile.TemporaryDirectory() as tmpdir:

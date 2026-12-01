@@ -121,6 +121,14 @@ class ScannerConfig:
     # --- PropLine quota management ------------------------------------------
     quota_state_file: str = "quota_state.json"
     quota_failover_threshold: int = 15
+    # Per-key daily request ceiling. The free tier allows 1,000/day; stopping
+    # 50 short leaves room for retries and out-of-band calls (MCP, dashboard)
+    # without a 429 landing in the middle of the evening slate.
+    quota_daily_budget_per_key: int = 950
+    # Total requests held back for the 17:00-22:30 ET prime block. The gate
+    # only applies this during the 12:00-17:00 ET ramp, so midday scanning
+    # cannot spend quota that prime-hours line movement needs.
+    quota_prime_reserve_requests: int = 150
 
     # --- Player props (Arbitrage only; never +EV) ---------------------------
     # Keyed by PropLine's exact sport key. Only these markets are appended to

@@ -36,6 +36,7 @@ from worker import (
     is_game_started,
     load_alert_history,
     load_cached_odds,
+    plan_cycle_budget,
     refresh_game_results,
     run_worker,
     save_alert_history,
@@ -854,6 +855,55 @@ class WorkerTests(unittest.TestCase):
         ):
             keys = get_api_keys()
             self.assertEqual(keys, ["primary_key", "backup_key"])
+
+    def test_plan_cycle_budget_skips_when_daily_budget_is_exhausted(self):
+        now = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)
+        with patch("worker.remaining_quota_for_key", return_value=0), patch(
+            "worker._load_cached_json", return_value={}
+        ):
+            plan = plan_cycle_budget(["key_1"], ["NBA", "NHL"], now, None)
+        self.assertTrue(plan["skipped"])
+        self.assertEqual(plan["sports"], [])
+        self.assertIn("exhausted", plan["reason"])
+
+    def test_plan_cycle_budget_trims_sports_to_fit_remaining_requests(self):
+        now = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)  # 01:00 ET
+        sports = ["NBA", "NHL", "NFL", "NCAAF", "NCAAB", "UFC"]
+        with patch("worker.remaining_quota_for_key", return_value=2), patch(
+            "worker._load_cached_json", return_value={}
+        ):
+            plan = plan_cycle_budget(["key_1"], sports, now, None)
+        self.assertFalse(plan["skipped"])
+        self.assertEqual(plan["sports"], ["NBA", "NHL"])
+        self.assertEqual(plan["reserve"], 0)
+
+    def test_plan_cycle_budget_holds_requests_for_prime_ramp(self):
+        # 13:00 ET on 2026-01-01 is 18:00 UTC (EST), inside the 12:00-17:00 ET
+        # ramp where prime-hours quota is held back.
+        now = datetime(2026, 1, 1, 18, 0, tzinfo=timezone.utc)
+        sports = ["NBA", "NHL", "NFL", "NCAAF", "NCAAB", "UFC"]
+        with patch("worker.remaining_quota_for_key", return_value=155), patch(
+            "worker._load_cached_json", return_value={}
+        ):
+            plan = plan_cycle_budget(["key_1"], sports, now, None)
+        self.assertFalse(plan["skipped"])
+        self.assertEqual(plan["reserve"], CONFIG.quota_prime_reserve_requests)
+        # 155 remaining - 150 reserve = 5 odds requests, so one sport is cut.
+        self.assertEqual(len(plan["sports"]), 5)
+
+    def test_plan_cycle_budget_drops_aux_refreshes_before_sports(self):
+        now = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)
+        sports = ["NBA", "NHL", "NFL"]
+        # Nothing is cached, so scores and injuries would both be due; when the
+        # budget is thin the gate must sacrifice those before the odds scans.
+        with patch("worker.remaining_quota_for_key", return_value=2), patch(
+            "worker._load_cached_json", return_value=None
+        ):
+            plan = plan_cycle_budget(["key_1"], sports, now, None)
+        self.assertFalse(plan["skipped"])
+        self.assertFalse(plan["allow_injuries"])
+        self.assertFalse(plan["allow_scores"])
+        self.assertEqual(plan["sports"], ["NBA", "NHL"])
 
     def test_fetch_odds_with_fallback_success_on_first_key(self):
         with patch("worker.run_api") as mock_run_api:
