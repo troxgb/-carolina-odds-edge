@@ -137,9 +137,40 @@ class ScannerConfig:
     # cannot spend quota that prime-hours line movement needs.
     quota_prime_reserve_requests: int = 150
 
-    # --- Player props (Arbitrage only; never +EV) ---------------------------
+    # --- Player prop +EV (multi-book consensus) -----------------------------
+    # Props get their own +EV path because no single book prices every player.
+    # Each two-sided main line is de-vigged (multiplicative + power, lower fair
+    # probability) and blended with sharp-weighted consensus.
+    prop_min_ev_pct: float = 3.5
+    prop_min_consensus_books: int = 3
+    prop_ev_american_min: int = -250
+    prop_ev_american_max: int = 200
+    # Weighted-median outlier clamp, in probability points, before averaging.
+    prop_outlier_clamp: float = 0.05
+    # Tier 1 sharp/DFS-consensus feeds, Tier 2 FanDuel, Tier 3 two-way books.
+    # Caesars/Bet365/Circa are paid-tier only and are intentionally absent.
+    prop_book_weights: tuple[tuple[str, float], ...] = (
+        ("pinnacle", 1.50),
+        ("novig", 1.50),
+        ("prophetx", 1.50),
+        ("kalshi", 1.50),
+        ("fanduel", 1.25),
+        ("draftkings", 1.00),
+        ("betrivers", 1.00),
+        ("bovada", 1.00),
+        ("unibet", 1.00),
+        ("underdog", 1.00),
+    )
+    prop_excluded_bookmakers: tuple[str, ...] = (
+        "prizepicks",
+        "caesars",
+        "bet365",
+        "circa",
+    )
+
+    # --- Player props (arbitrage markets) -----------------------------------
     # Keyed by PropLine's exact sport key. Only these markets are appended to
-    # the bulk odds request, and the scanner excludes them from +EV/CLV.
+    # the bulk odds request and offered to the prop +EV/arbitrage engines.
     player_prop_markets_by_sport: tuple[
         tuple[str, tuple[str, ...]], ...
     ] = (

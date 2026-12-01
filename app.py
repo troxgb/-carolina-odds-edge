@@ -21,13 +21,13 @@ from ev_engine import (
     calculate_capped_kelly_stakes,
     decimal_to_american,
 )
+from oddsjam_devig import scan_prop_ev
 from scanner_logic import (
     expected_value_with_push_pct,
     expected_value_pct,
     deduplicate_alt_line_ladders,
     filter_quotes,
     find_arbitrage_opportunities,
-    is_player_prop_quote,
     scan_pinnacle_ev,
 )
 from app_auth import passphrase_matches
@@ -492,8 +492,10 @@ if load_cache_button and cached_payload and cached_payload.get("quotes"):
     cached_at = cached_payload.get("cached_at", "")
     with st.spinner("Processing cached odds..."):
         scan_result = scan_pinnacle_ev(cached_quotes)
-        all_ev_rows = scan_result["opportunities"]
-        for row in scan_result["eligible_rows"]:
+        prop_result = scan_prop_ev(cached_quotes)
+        all_ev_rows = scan_result["opportunities"] + prop_result["opportunities"]
+        eligible_rows = scan_result["eligible_rows"] + prop_result["opportunities"]
+        for row in eligible_rows:
             if row["pricing_method"] == "line-adjusted":
                 row["kelly_fraction"] = line_adjusted_kelly_fraction
         scan_stakes = calculate_capped_kelly_stakes(
@@ -506,8 +508,9 @@ if load_cache_button and cached_payload and cached_payload.get("quotes"):
             for quote in cached_quotes
             if quote.get("sportsbook") in DEFAULT_BOOKS
         ]
-        st.session_state["ev_candidates"] = scan_result["eligible_rows"]
+        st.session_state["ev_candidates"] = eligible_rows
         st.session_state["scan_diagnostics"] = scan_result["diagnostics"]
+        st.session_state["prop_diagnostics"] = prop_result["diagnostics"]
         st.session_state["scan_errors"] = []
         st.session_state["scan_warnings"] = []
         st.session_state["request_count"] = 0
@@ -530,8 +533,10 @@ if scan_button:
     with st.spinner("Pulling selected sports from PropLine..."):
         result = run_api(selected_sports, requested_mode, api_key)
     scan_result = scan_pinnacle_ev(result["quotes"])
-    all_ev_rows = scan_result["opportunities"]
-    for row in scan_result["eligible_rows"]:
+    prop_result = scan_prop_ev(result["quotes"])
+    all_ev_rows = scan_result["opportunities"] + prop_result["opportunities"]
+    eligible_rows = scan_result["eligible_rows"] + prop_result["opportunities"]
+    for row in eligible_rows:
         if row["pricing_method"] == "line-adjusted":
             row["kelly_fraction"] = line_adjusted_kelly_fraction
     scan_stakes = calculate_capped_kelly_stakes(
@@ -552,8 +557,9 @@ if scan_button:
         for quote in result["quotes"]
         if quote.get("sportsbook") in DEFAULT_BOOKS
     ]
-    st.session_state["ev_candidates"] = scan_result["eligible_rows"]
+    st.session_state["ev_candidates"] = eligible_rows
     st.session_state["scan_diagnostics"] = scan_result["diagnostics"]
+    st.session_state["prop_diagnostics"] = prop_result["diagnostics"]
     st.session_state["scan_errors"] = result["errors"]
     st.session_state["scan_warnings"] = result["warnings"]
     st.session_state["request_count"] = result["request_count"]
@@ -660,11 +666,6 @@ ev_candidates = [
     for quote in ev_candidates
     if (quote["sport"], quote["event_id"]) in visible_events
 ]
-ev_candidates = [
-    quote
-    for quote in ev_candidates
-    if not is_player_prop_quote(quote)
-]
 if search_term:
     ev_candidates = [
         quote
@@ -725,7 +726,7 @@ if diagnostics:
             "below_min_liquidity": "Below minimum liquidity",
             "alt_line_duplicate": "Lower-EV alternate-line duplicate",
             "ambiguous_pinnacle_quote": "Ambiguous Pinnacle quote (conflicting prices)",
-            "player_prop_excluded": "Player prop excluded from +EV",
+            "player_prop_excluded": "Player prop routed to consensus engine",
         }
         dropped = diagnostics["dropped"]
         st.dataframe(
@@ -739,6 +740,35 @@ if diagnostics:
             width="stretch",
             alt="Latest scan drop reasons and quote counts",
         )
+
+prop_diagnostics = st.session_state.get("prop_diagnostics")
+if prop_diagnostics:
+    with st.expander("Player prop consensus diagnostics", expanded=False):
+        prop_columns = st.columns(4)
+        prop_columns[0].metric("Prop quotes", prop_diagnostics["prop_quotes"])
+        prop_columns[1].metric("Exact-line groups", prop_diagnostics["groups"])
+        prop_columns[2].metric(
+            "Groups with consensus", prop_diagnostics["groups_with_consensus"]
+        )
+        prop_columns[3].metric("+EV prop rows", prop_diagnostics["opportunities"])
+        st.caption(
+            "Every prop is de-vigged with both multiplicative and power methods; "
+            "the lower fair probability is used, then blended across "
+            f"{CONFIG.prop_min_consensus_books}+ two-sided books."
+        )
+        prop_dropped = prop_diagnostics.get("dropped") or {}
+        if prop_dropped:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {"Drop reason": reason.replace("_", " "), "Rows": count}
+                        for reason, count in sorted(prop_dropped.items())
+                    ]
+                ),
+                hide_index=True,
+                width="stretch",
+                alt="Player prop consensus drop reasons and quote counts",
+            )
 
 matchup_count = len({quote["event_id"] for quote in filtered_quotes})
 metric_columns = st.columns(4)

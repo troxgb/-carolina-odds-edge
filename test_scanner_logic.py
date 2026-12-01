@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from scanner_config import CONFIG
 from ev_engine import calculate_capped_kelly_stakes
 from scanner_logic import (
+    deduplicate_alt_line_ladders,
     devig_two_way,
     estimate_line_adjusted_probability,
     executable_odds_for_stake,
@@ -1487,6 +1488,25 @@ class ExecutableOddsTests(unittest.TestCase):
         self.assertLess(row["executable_ev_pct"], row["ev_pct"])
         self.assertEqual(row["execution_levels_used"], 2)
         self.assertGreater(result["diagnostics"]["liquidity_slippage_applied"], 0)
+
+    def test_alt_line_dedup_keeps_distinct_prop_players(self):
+        base = {
+            "sport": "NBA",
+            "event_id": "game-1",
+            "market_key": "player_points",
+            "period": "",
+            "team": "",
+            "selection": "Over",
+            "is_player_prop": True,
+        }
+        rows = [
+            {**base, "player_id": "p1", "ev_pct": 5.0},
+            {**base, "player_id": "p2", "ev_pct": 6.0},
+            {**base, "player_id": None, "player_name": "Player Two", "ev_pct": 2.0},
+        ]
+        kept, dropped = deduplicate_alt_line_ladders(rows)
+        self.assertEqual(dropped, 0)
+        self.assertEqual(len(kept), 3)
 
 
 if __name__ == "__main__":

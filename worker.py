@@ -64,6 +64,7 @@ from propline_api import (
     select_api_keys,
     stale_book_keys,
 )
+from oddsjam_devig import scan_prop_ev
 from scanner_config import CONFIG
 from scanner_logic import (
     _normalize_player_name,
@@ -583,15 +584,28 @@ def select_scan_sports(
 # ---------------------------------------------------------------------------
 
 
+def _prop_player_identity(opp: dict[str, Any]) -> str:
+    """Stable player key so two players never share a prop alert identity."""
+    if not is_player_prop_quote(opp):
+        return ""
+    return str(
+        opp.get("player_id")
+        or _normalize_player_name(opp.get("player_name"))
+        or ""
+    )
+
+
 def build_alert_key(opp: dict[str, Any]) -> str:
-    """{game_id}_{market}_{selection}_{line}_{sportsbook}"""
+    """{game_id}_{market}_{selection}_{line}_{sportsbook}[_{player}]"""
     game_id = str(opp.get("event_id") or opp.get("game_id") or "")
     market = str(opp.get("market") or opp.get("market_key") or "")
     selection = str(opp.get("selection") or "")
     line_val = opp.get("line") if opp.get("line") is not None else opp.get("point")
     line_str = str(line_val) if line_val is not None else "None"
     sportsbook = str(opp.get("sportsbook") or "")
-    return f"{game_id}_{market}_{selection}_{line_str}_{sportsbook}"
+    base = f"{game_id}_{market}_{selection}_{line_str}_{sportsbook}"
+    player = _prop_player_identity(opp)
+    return f"{base}_{player}" if player else base
 
 
 def build_arbitrage_alert_key(arb: dict[str, Any]) -> str:
@@ -772,6 +786,21 @@ def format_telegram_alert(opp: dict[str, Any]) -> str:
     odds_str = _format_american(opp.get("odds_american"), opp.get("odds_decimal"))
     sportsbook = _escaped(opp.get("sportsbook") or "Unknown")
 
+    flags_text = str(opp.get("flags") or "")
+    prop = is_player_prop_quote(opp)
+    prop_line = ""
+    if prop:
+        book_count = opp.get("consensus_book_count")
+        books = opp.get("consensus_books") or []
+        books_text = ", ".join(str(book).title() for book in books)
+        detail = f"{book_count} books" if book_count else "multi-book"
+        if books_text:
+            detail += f": {books_text}"
+        tier = "sharp" if "sharp-book" in flags_text else "soft"
+        prop_line = f"\n🧮 <b>Consensus:</b> {_escaped(detail)} ({tier}-weighted)"
+        if "post-fee" in flags_text:
+            prop_line += " · <b>post-fee price</b>"
+
     fair_str = "N/A"
     fair_prob = opp.get("fair_probability")
     if fair_prob is not None:
@@ -842,13 +871,18 @@ def format_telegram_alert(opp: dict[str, Any]) -> str:
             "<i>(Kelly requirement, net of exchange fees)</i>"
         )
 
+    header = (
+        "🚨 <b>+EV Player Prop</b> 🚨"
+        if prop
+        else "🚨 <b>+EV Bet Opportunity</b> 🚨"
+    )
     return (
-        f"🚨 <b>+EV Bet Opportunity</b> 🚨\n\n"
+        f"{header}\n\n"
         f"🏆 <b>Sport:</b> {sport}\n"
         f"⚔️ <b>Matchup:</b> {matchup}\n"
         f"🎯 <b>Bet / Line:</b> {bet_line}\n"
         f"💰 <b>Odds:</b> {_escaped(odds_str)}{exec_line}\n"
-        f"🏢 <b>Sportsbook:</b> {sportsbook}\n"
+        f"🏢 <b>Sportsbook:</b> {sportsbook}{prop_line}\n"
         f"⚖️ <b>Fair Odds:</b> {_escaped(fair_str)}\n"
         f"📈 <b>EV%:</b> +{ev_pct:.2f}%{min_bet_line}\n"
         f"💵 <b>Recommended Stake:</b> {stake_text}"
@@ -1130,6 +1164,7 @@ _QUOTE_CACHE_FIELDS = frozenset({
     "price_format", "liquidity", "liquidity_updated_at", "last_update",
     "last_change_at", "last_seen_at", "book_updated_at",
     "is_player_prop", "player_id", "player_name", "line_type",
+    "outcome_line_type", "payout_multiplier",
 })
 
 
@@ -1187,15 +1222,13 @@ def persist_scan_to_database(
     pinnacle_snapshots: list[dict[str, Any]],
 ) -> None:
     """
-    Log non-player-prop +EV rows and Pinnacle snapshots to ``data/bets.db``.
+    Log +EV rows and Pinnacle snapshots to ``data/bets.db``.
 
     SQLite's transaction commit is atomic; ``database.log_scan`` wraps all
-    inserts for the scan in one transaction. Player props are filtered here as
-    a second line of defense.
+    inserts for the scan in one transaction. Prop +EV rows are logged with
+    their consensus fair probability; prop CLV snapshots are not written yet.
     """
-    eligible = [
-        row for row in opportunities if not is_player_prop_quote(row)
-    ]
+    eligible = list(opportunities)
     snapshots = [
         snapshot
         for snapshot in pinnacle_snapshots
@@ -1600,7 +1633,11 @@ def ev_floor_for(opportunity: dict[str, Any], min_ev: float) -> float:
 
 
 def in_ev_odds_range(opportunity: dict[str, Any]) -> bool:
-    """True when the quoted American odds fall between -150 and +200 inclusive."""
+    """True when the quoted American odds fall inside the market's band.
+
+    Mainlines use -150..+200; player props use their own -250..+200 band so a
+    consensus edge on a plus-money prop is not silently discarded.
+    """
     odds = opportunity.get("odds_american")
     if odds is None:
         return False
@@ -1608,6 +1645,12 @@ def in_ev_odds_range(opportunity: dict[str, Any]) -> bool:
         value = float(odds)
     except (TypeError, ValueError):
         return False
+    if is_player_prop_quote(opportunity):
+        return (
+            CONFIG.prop_ev_american_min
+            <= value
+            <= CONFIG.prop_ev_american_max
+        )
     return EV_AMERICAN_MIN <= value <= EV_AMERICAN_MAX
 
 
@@ -1770,10 +1813,14 @@ def is_cant_miss(market: Any, sport: Any) -> bool:
 
 def _bet_group_key(opportunity: dict[str, Any]) -> str:
     """One key per bet across sportsbooks, so only the best book is alerted."""
-    return "|".join(
+    parts = [
         str(opportunity.get(field) or "")
         for field in ("event_id", "market", "selection", "line")
-    )
+    ]
+    player = _prop_player_identity(opportunity)
+    if player:
+        parts.append(player)
+    return "|".join(parts)
 
 
 def _ev_rank(opportunity: dict[str, Any]) -> float:
@@ -1810,7 +1857,20 @@ def select_ev_alerts(
         current = best.get(group)
         if current is None or _ev_rank(opportunity) > _ev_rank(current):
             best[group] = opportunity
-    ranked = sorted(best.values(), key=_ev_rank, reverse=True)
+
+    def _alert_order(opportunity: dict[str, Any]) -> tuple[float, float, float]:
+        # Whole-point EV bands keep the sharpest edges first, then prefer the
+        # game that starts soonest so an imminent kickoff is not crowded out by
+        # a marginally better bet later in the same window.
+        ev = _ev_rank(opportunity)
+        soonness = minutes_to_kickoff(opportunity, now_utc)
+        return (
+            -int(ev // 1.0),
+            soonness if soonness is not None else float("inf"),
+            -ev,
+        )
+
+    ranked = sorted(best.values(), key=_alert_order)
     chosen = []
     for opportunity in ranked:
         if len(chosen) >= remaining:
@@ -2190,15 +2250,24 @@ def run_worker(
                 f"{len(injured_names)} injured/questionable players."
             )
 
-    # +EV is Pinnacle-anchored and excludes player props by construction.
+    # Mainlines are Pinnacle-anchored; player props use multi-book consensus.
     # The worker applies its own $10 minimum, so the engine's floor is lifted here.
     scanner_cfg = replace(CONFIG, min_ev_pct=min_ev, min_arb_guaranteed_profit_dollars=0.0)
     scan_res = scan_pinnacle_ev(quotes, config=scanner_cfg, now=now_utc)
+    prop_res = scan_prop_ev(quotes, config=scanner_cfg, now=now_utc)
+    prop_diag = prop_res.get("diagnostics", {})
+    if prop_diag.get("prop_quotes"):
+        print(
+            f"Prop consensus: {prop_diag.get('opportunities', 0)} +EV rows from "
+            f"{prop_diag.get('prop_quotes', 0)} prop quotes across "
+            f"{prop_diag.get('groups_with_consensus', 0)} groups "
+            f"(min {CONFIG.prop_min_consensus_books} books)."
+        )
     raw_opportunities = [
         opportunity
         for opportunity in scan_res.get("opportunities", [])
         if not is_player_prop_quote(opportunity)
-    ]
+    ] + list(prop_res.get("opportunities", []))
 
     valid_opportunities = []
     for opportunity in raw_opportunities:
@@ -2280,11 +2349,13 @@ def run_worker(
 
     snapshots = scan_res.get("pinnacle_snapshots")
     if snapshots is not None and not dry_run:
-        persist_scan_to_database(
-            now_utc,
-            scan_res.get("eligible_rows", valid_opportunities),
-            snapshots,
+        # Mainlines keep the engine's broad eligible set; prop +EV rows are
+        # appended so their fair probability is logged for future review.
+        db_rows = list(scan_res.get("eligible_rows", valid_opportunities))
+        db_rows.extend(
+            row for row in valid_opportunities if is_player_prop_quote(row)
         )
+        persist_scan_to_database(now_utc, db_rows, snapshots)
     if not dry_run:
         finalize_pending_opportunities(now_utc)
 

@@ -24,6 +24,7 @@ from worker import (
     is_p2p_exchange,
     build_alert_key,
     build_arbitrage_alert_key,
+    build_ev_alert_slates,
     check_and_welcome_new_members,
     clean_expired_history,
     fetch_odds_with_fallback,
@@ -33,6 +34,7 @@ from worker import (
     format_welcome_guide,
     _ev_rank,
     get_api_keys,
+    in_ev_odds_range,
     is_game_started,
     load_alert_history,
     load_cached_odds,
@@ -41,6 +43,7 @@ from worker import (
     run_worker,
     save_alert_history,
     save_cached_odds,
+    select_ev_alerts,
     send_telegram_message,
     should_alert,
     should_alert_arbitrage,
@@ -169,6 +172,78 @@ class WorkerTests(unittest.TestCase):
             "game-202_h2h_Duke_None_FanDuel",
         )
 
+    def test_build_alert_key_separates_two_prop_players(self):
+        base = {
+            "event_id": "game-1",
+            "market": "Player Points",
+            "market_key": "player_points",
+            "selection": "Over",
+            "line": 20.5,
+            "sportsbook": "FanDuel",
+            "is_player_prop": True,
+        }
+        first = build_alert_key({**base, "player_id": "p1"})
+        second = build_alert_key({**base, "player_id": "p2"})
+        self.assertNotEqual(first, second)
+        self.assertIn("p1", first)
+        self.assertIn("p2", second)
+
+    def test_build_alert_key_is_unchanged_for_mainlines(self):
+        opp = {
+            "event_id": "game-1",
+            "market": "Moneyline",
+            "selection": "Home",
+            "sportsbook": "DraftKings",
+            "player_name": "",
+        }
+        self.assertEqual(
+            build_alert_key(opp), "game-1_Moneyline_Home_None_DraftKings"
+        )
+
+    def test_in_ev_odds_range_uses_the_prop_band(self):
+        mainline = {"odds_american": -160}
+        prop = {"odds_american": -240, "is_player_prop": True}
+        self.assertFalse(in_ev_odds_range(mainline))
+        self.assertTrue(in_ev_odds_range(prop))
+        self.assertTrue(
+            in_ev_odds_range({"odds_american": 200, "is_player_prop": True})
+        )
+        self.assertFalse(
+            in_ev_odds_range({"odds_american": 210, "is_player_prop": True})
+        )
+        self.assertFalse(
+            in_ev_odds_range({"odds_american": -260, "is_player_prop": True})
+        )
+
+    def test_select_ev_alerts_prefers_the_soonest_game_within_an_ev_band(self):
+        now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+        def opportunity(event_id, minutes, ev):
+            return {
+                "event_id": event_id,
+                "sport": "NBA",
+                "kickoff": (now + timedelta(minutes=minutes)).isoformat(),
+                "market": "Moneyline",
+                "market_key": "h2h",
+                "selection": "Home",
+                "line": None,
+                "sportsbook": "DraftKings",
+                "odds_american": 120,
+                "odds_decimal": 2.2,
+                "ev_pct": ev,
+            }
+
+        soon = opportunity("soon", 30, 3.6)
+        later = opportunity("later", 100, 3.9)
+        sharpest = opportunity("sharpest", 120, 5.0)
+        candidates = [soon, later, sharpest]
+        slates = build_ev_alert_slates(candidates)
+        chosen = select_ev_alerts(candidates, {}, now, slates)
+        self.assertEqual(
+            [row["event_id"] for row in chosen],
+            ["sharpest", "soon", "later"],
+        )
+
     def test_build_arbitrage_alert_key(self):
         arb = {
             "event_id": "game-999",
@@ -289,6 +364,33 @@ class WorkerTests(unittest.TestCase):
         )
         self.assertEqual(_ev_rank({"ev_pct": 6.0}), 6.0)
         self.assertEqual(_ev_rank({"ev_pct": None, "executable_ev_pct": 2.0}), 2.0)
+
+    def test_prop_alert_shows_consensus_and_post_fee_context(self):
+        opp = {
+            "sport": "NBA",
+            "matchup": "Boston Celtics vs Dallas Mavericks",
+            "market": "Player Points",
+            "market_key": "player_points",
+            "selection": "Over",
+            "line": 24.5,
+            "player_name": "Jayson Tatum",
+            "is_player_prop": True,
+            "odds_american": 120,
+            "odds_decimal": 2.2,
+            "odds_decimal_net": 2.15,
+            "sportsbook": "FanDuel",
+            "fair_probability": 0.474,
+            "ev_pct": 4.2,
+            "kelly_stake": 12.0,
+            "consensus_book_count": 3,
+            "consensus_books": ["pinnacle", "draftkings", "fanduel"],
+            "flags": "prop-consensus, post-fee, soft-book",
+        }
+        text = format_telegram_alert(opp)
+        self.assertIn("+EV Player Prop", text)
+        self.assertIn("Consensus:</b> 3 books: Pinnacle, Draftkings, Fanduel", text)
+        self.assertIn("soft-weighted", text)
+        self.assertIn("post-fee price", text)
 
     def test_alert_lists_required_min_bet(self):
         opp = {

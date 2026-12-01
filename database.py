@@ -12,7 +12,6 @@ from scanner_logic import (
     estimate_line_adjusted_probability,
     expected_value_with_push_pct,
     is_player_prop_market_key,
-    is_player_prop_quote,
 )
 
 DB_PATH = os.getenv("BETS_DB_PATH", os.path.join("data", "bets.db"))
@@ -374,11 +373,9 @@ def log_scan(
     pinnacle_snapshots: list[dict],
 ) -> None:
     init_db()
-    # Player props are arbitrage-only. Never persist them as Pinnacle +EV or
-    # CLV snapshots, regardless of what the caller passes in.
-    opportunities = [
-        row for row in opportunities if not is_player_prop_quote(row)
-    ]
+    # Prop +EV rows are kept (with their consensus fair probability) so the
+    # alert log can be reviewed later. Pinnacle CLV snapshots stay prop-free:
+    # prop CLV is not collected yet.
     pinnacle_snapshots = [
         snapshot
         for snapshot in pinnacle_snapshots
@@ -442,7 +439,9 @@ def log_scan(
                     row.get("matchup", ""),
                     _utc_iso(row.get("kickoff")),
                     row.get("market", ""),
-                    row.get("market_key", ""),
+                    # Props share a base market across players, so persist the
+                    # full player/line identity to keep the unique key honest.
+                    row.get("prop_market_key") or row.get("market_key", ""),
                     row.get("period", ""),
                     row.get("team") or "",
                     row.get("selection", ""),
@@ -452,12 +451,20 @@ def log_scan(
                     row.get("odds_american"),
                     row["odds_decimal"],
                     row.get("odds_decimal_net", row["odds_decimal"]),
-                    row["fair_probability"],
+                    row.get("fair_probability"),
                     row["ev_pct"],
                     row.get("kelly_stake", 0.0),
                     row.get("pinnacle_american_this_side"),
                     row.get("pinnacle_american_other_side"),
-                    row["pinnacle_overround"],
+                    # Prop rows are priced by multi-book consensus, so they
+                    # have no single-book Pinnacle overround. The column is
+                    # NOT NULL, so store a neutral 1.0 (they are excluded from
+                    # CLV finalization anyway).
+                    (
+                        row.get("pinnacle_overround")
+                        if row.get("pinnacle_overround") is not None
+                        else 1.0
+                    ),
                     _utc_iso(row.get("pinnacle_quote_time")),
                     _utc_iso(row.get("book_quote_time")),
                     row.get("flags", ""),
@@ -496,6 +503,9 @@ def finalize_started_opportunities(
             FROM ev_opportunity_log
             WHERE finalized_at IS NULL
               AND commence_time <= ?
+              -- Prop +EV is logged for review only; there is no prop CLV
+              -- snapshot to finalize yet.
+              AND COALESCE(pricing_method, '') <> 'prop-consensus'
             -- Recent games are the ones with usable Pinnacle closing quotes.
             -- Oldest-first would keep re-reading the same unfinalizable rows.
             ORDER BY commence_time DESC

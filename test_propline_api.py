@@ -9,6 +9,7 @@ import requests
 from propline_api import (
     APPROVED_BOOKMAKERS,
     EASTERN,
+    PROP_BOOKMAKER_NAMES,
     _event_is_in_mode,
     american_to_decimal,
     fetch_scores,
@@ -683,6 +684,97 @@ class PropLineApiTests(unittest.TestCase):
         )
         self.assertEqual({quote["selection"] for quote in quotes}, {"Home", "Away"})
 
+    def test_prop_only_books_are_parsed_for_props_but_not_mainlines(self):
+        def prop_market(outcomes):
+            return {
+                "key": "player_pass_yds",
+                "line_type": "main",
+                "outcomes": outcomes,
+            }
+
+        events = [
+            {
+                "id": "event-prop-books",
+                "home_team": "Home",
+                "away_team": "Away",
+                "bookmakers": [
+                    {
+                        "key": "kalshi",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Home", "price": 120},
+                                    {"name": "Away", "price": -130},
+                                ],
+                            },
+                            prop_market(
+                                [
+                                    {
+                                        "name": "Over",
+                                        "description": "QB One",
+                                        "player_id": "p1",
+                                        "price": -110,
+                                        "point": 250.5,
+                                    },
+                                    {
+                                        "name": "Under",
+                                        "description": "QB One",
+                                        "player_id": "p1",
+                                        "price": -110,
+                                        "point": 250.5,
+                                    },
+                                ]
+                            ),
+                        ],
+                    },
+                    {
+                        "key": "underdog",
+                        "markets": [
+                            prop_market(
+                                [
+                                    {
+                                        "name": "Over",
+                                        "description": "QB One",
+                                        "player_id": "p1",
+                                        "price": 120,
+                                        "point": 250.5,
+                                        "payout_multiplier": 1.0,
+                                    },
+                                    {
+                                        "name": "Under",
+                                        "description": "QB One",
+                                        "player_id": "p1",
+                                        "price": -150,
+                                        "point": 250.5,
+                                        "payout_multiplier": 1.0,
+                                    },
+                                ]
+                            ),
+                        ],
+                    },
+                ],
+            }
+        ]
+
+        quotes = parse_odds_payload(events, "NFL")
+
+        self.assertEqual({quote["bookmaker_key"] for quote in quotes}, {"kalshi", "underdog"})
+        # Kalshi's mainline row is not part of the mainline book net.
+        self.assertFalse(
+            any(quote["bookmaker_key"] == "kalshi" and not quote["is_player_prop"] for quote in quotes)
+        )
+        displays = {quote["bookmaker_key"]: quote["sportsbook"] for quote in quotes}
+        self.assertEqual(displays["kalshi"], "Kalshi")
+        self.assertEqual(displays["underdog"], "Underdog")
+        underdog = [
+            quote for quote in quotes if quote["bookmaker_key"] == "underdog"
+        ]
+        self.assertTrue(underdog)
+        self.assertTrue(
+            all(quote["payout_multiplier"] == 1.0 for quote in underdog)
+        )
+
     def test_parser_includes_pinnacle_without_mixing_three_way_books(self):
         events = [
             {
@@ -787,7 +879,11 @@ class PropLineApiTests(unittest.TestCase):
                     "player_points,player_rebounds,player_assists"
                 ),
                 "bookmakers": ",".join(
-                    [*APPROVED_BOOKMAKERS, "pinnacle"]
+                    [
+                        *APPROVED_BOOKMAKERS,
+                        "pinnacle",
+                        *PROP_BOOKMAKER_NAMES,
+                    ]
                 ),
                 "max_age": 60,
                 "includeDepth": "true",

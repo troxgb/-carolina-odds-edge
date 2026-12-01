@@ -136,7 +136,7 @@ class LiquidityStakeTests(unittest.TestCase):
     def test_default_minimum_liquidity_is_twenty_five_dollars(self):
         self.assertEqual(CONFIG.min_liquidity_dollars, 25.0)
 
-    def test_player_props_never_receive_a_kelly_stake(self):
+    def test_player_props_receive_a_kelly_stake_like_mainlines(self):
         stakes = calculate_capped_kelly_stakes(
             [
                 opportunity(
@@ -150,8 +150,8 @@ class LiquidityStakeTests(unittest.TestCase):
             per_bet_cap_fraction=1,
             per_event_cap_fraction=1,
         )
-        self.assertEqual(stakes[0], 0.0)
-        self.assertGreater(stakes[1], 0.0)
+        self.assertGreater(stakes[0], 0.0)
+        self.assertAlmostEqual(stakes[0], stakes[1])
 
 
 if __name__ == "__main__":

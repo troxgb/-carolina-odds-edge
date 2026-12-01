@@ -116,6 +116,16 @@ APPROVED_BOOKMAKERS = {
     "prophetx": "ProphetX",
 }
 
+# Player props get a wider book net than mainlines. These feeds are parsed for
+# prop markets only, so they never become mainline +EV or arbitrage targets.
+PROP_BOOKMAKER_NAMES = {
+    "kalshi": "Kalshi",
+    "betrivers": "BetRivers",
+    "bovada": "Bovada",
+    "unibet": "Unibet",
+    "underdog": "Underdog",
+}
+
 
 # ---------------------------------------------------------------------------
 # API key rotation & quota state
@@ -606,6 +616,7 @@ def parse_odds_payload(
     accepted_bookmakers = set(APPROVED_BOOKMAKERS) | {
         CONFIG.pinnacle_bookmaker_key
     }
+    accepted_prop_bookmakers = accepted_bookmakers | set(PROP_BOOKMAKER_NAMES)
     allowed_prop_markets = _configured_prop_markets(sport_label)
     for event in events:
         event_id = event.get("id")
@@ -629,7 +640,8 @@ def parse_odds_payload(
         for bookmaker in bookmaker_rows:
             if (
                 not isinstance(bookmaker, dict)
-                or str(bookmaker.get("key", "")).casefold() not in accepted_bookmakers
+                or str(bookmaker.get("key", "")).casefold()
+                not in accepted_prop_bookmakers
                 or _book_is_pregame_only(bookmaker)
             ):
                 continue
@@ -647,12 +659,14 @@ def parse_odds_payload(
                     continue
                 if _market_is_suspended(market):
                     continue
-                if is_player_prop_market(market_key) and (
+                player_prop = is_player_prop_market(market_key)
+                if not player_prop and bookmaker_key not in accepted_bookmakers:
+                    continue
+                if player_prop and (
                     str(market_key).split(":", 1)[0].casefold()
                     not in allowed_prop_markets
                 ):
                     continue
-                player_prop = is_player_prop_market(market_key)
                 for outcome in market.get("outcomes", []):
                     if not isinstance(outcome, dict):
                         continue
@@ -690,13 +704,16 @@ def parse_odds_payload(
         for bookmaker in bookmaker_rows:
             if (
                 not isinstance(bookmaker, dict)
-                or str(bookmaker.get("key", "")).casefold() not in accepted_bookmakers
+                or str(bookmaker.get("key", "")).casefold()
+                not in accepted_prop_bookmakers
                 or _book_is_pregame_only(bookmaker)
             ):
                 continue
             bookmaker_key = str(bookmaker["key"]).casefold()
-            sportsbook = APPROVED_BOOKMAKERS.get(
-                bookmaker_key, CONFIG.pinnacle_bookmaker_name
+            sportsbook = (
+                APPROVED_BOOKMAKERS.get(bookmaker_key)
+                or PROP_BOOKMAKER_NAMES.get(bookmaker_key)
+                or CONFIG.pinnacle_bookmaker_name
             )
             bookmaker_markets = bookmaker.get("markets")
             if not isinstance(bookmaker_markets, list):
@@ -711,12 +728,14 @@ def parse_odds_payload(
                     continue
                 if _market_is_suspended(market):
                     continue
-                if is_player_prop_market(market_key) and (
+                player_prop = is_player_prop_market(market_key)
+                if not player_prop and bookmaker_key not in accepted_bookmakers:
+                    continue
+                if player_prop and (
                     str(market_key).split(":", 1)[0].casefold()
                     not in allowed_prop_markets
                 ):
                     continue
-                player_prop = is_player_prop_market(market_key)
                 for outcome in market.get("outcomes", []):
                     if not isinstance(outcome, dict):
                         continue
@@ -826,6 +845,9 @@ def parse_odds_payload(
                             market_key, point, team, player_name
                         ),
                         "line_type": market.get("line_type"),
+                        # Kalshi/Polymarket US put line_type on the outcome, so
+                        # the prop engine must check this separately.
+                        "outcome_line_type": outcome.get("line_type"),
                         "market_key": group_key,
                         "period": period,
                         "team": team,
@@ -853,6 +875,12 @@ def parse_odds_payload(
                         "player_id": player_id,
                         "player_name": player_name,
                     }
+                    # Underdog's price already includes this multiplier; only
+                    # its clean 1.0 two-way lines are comparable (see docs).
+                    if player_prop and bookmaker_key == "underdog":
+                        quote["payout_multiplier"] = outcome.get(
+                            "payout_multiplier"
+                        )
                     identity = (
                         str(event_id),
                         bookmaker_key,
@@ -896,10 +924,22 @@ def _fetch_sport(
     session = _new_api_session()
     timeout_retries = 0
     try:
+        # Only request the prop-only feeds for sports that actually have
+        # configured prop markets; otherwise they add response weight for rows
+        # the parser discards.
+        prop_feeds = (
+            list(PROP_BOOKMAKER_NAMES)
+            if _configured_prop_markets(sport_label)
+            else []
+        )
         params: dict[str, Any] = {
             "markets": sport_markets(sport_label),
             "bookmakers": ",".join(
-                [*APPROVED_BOOKMAKERS, CONFIG.pinnacle_bookmaker_key]
+                [
+                    *APPROVED_BOOKMAKERS,
+                    CONFIG.pinnacle_bookmaker_key,
+                    *prop_feeds,
+                ]
             ),
             "max_age": CONFIG.api_max_age_seconds,
         }

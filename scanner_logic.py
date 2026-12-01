@@ -768,6 +768,11 @@ def deduplicate_alt_line_ladders(
     best_by_selection: dict[tuple[Any, ...], dict[str, Any]] = {}
     for row in candidate_rows:
         market = _base_market(row)
+        player = ""
+        if is_player_prop_quote(row):
+            player = str(row.get("player_id") or "") or _normalize_player_name(
+                row.get("player_name")
+            )
         key = (
             row.get("sport", ""),
             row.get("event_id", ""),
@@ -777,6 +782,7 @@ def deduplicate_alt_line_ladders(
             if market == "totals"
             else "",
             row.get("selection", ""),
+            player,
         )
         current = best_by_selection.get(key)
         if current is None or row["ev_pct"] > current["ev_pct"]:

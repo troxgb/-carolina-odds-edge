@@ -6,7 +6,7 @@ from scanner_logic import devig_two_way
 
 
 def is_player_prop_market(market_key: Any) -> bool:
-    """Player props are arbitrage-only and never eligible for +EV sizing."""
+    """True when a market key belongs to a player prop."""
     return str(market_key or "").split(":", 1)[0].casefold().startswith(
         "player_"
     )
@@ -106,9 +106,6 @@ def _base_kelly_stakes(
     raw_stakes = []
     events: dict[tuple[str, str], list[int]] = {}
     for index, quote in enumerate(opportunities):
-        if is_player_prop_quote(quote):
-            raw_stakes.append(0.0)
-            continue
         quote_fraction = quote.get("kelly_fraction", fraction)
         verify_multiplier = (
             verify_stake_multiplier if _has_flag(quote.get("flags"), "verify") else 1.0

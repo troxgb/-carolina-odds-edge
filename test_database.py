@@ -83,6 +83,46 @@ class OpportunityLogTests(unittest.TestCase):
         self.assertAlmostEqual(log.loc[0, "clv_pct"], 32.0)
         self.assertEqual(log.loc[0, "closing_quote_time"], "2026-01-01T12:59:30+00:00")
 
+    def test_prop_consensus_row_logs_without_pinnacle_fields(self):
+        prop = {
+            "sport": "NBA",
+            "event_id": "game-prop",
+            "matchup": "Home vs Away",
+            "kickoff": "2026-01-01T13:00:00Z",
+            "market": "Player Points 24.5 (Player One)",
+            "market_key": "player_points",
+            "prop_market_key": "player_points:24.5:player:id:p1",
+            "period": "",
+            "team": "",
+            "selection": "Over",
+            "sportsbook": "FanDuel",
+            "bookmaker_key": "fanduel",
+            "line": 24.5,
+            "odds_american": 120,
+            "odds_decimal": 2.2,
+            "odds_decimal_net": 2.15,
+            "fair_probability": 0.52,
+            "ev_pct": 4.2,
+            "kelly_stake": 8.0,
+            "is_player_prop": True,
+            "pricing_method": "prop-consensus",
+            "flags": "prop-consensus, post-fee, soft-book",
+        }
+
+        database.log_scan(
+            "scan-prop", "2026-01-01T12:59:35Z", [prop], []
+        )
+
+        log = database.load_opportunity_log()
+        self.assertEqual(len(log), 1)
+        self.assertEqual(log.loc[0, "pricing_method"], "prop-consensus")
+        self.assertAlmostEqual(log.loc[0, "fair_probability"], 0.52)
+        # There is no prop CLV snapshot, so finalization must leave it alone.
+        finalized = database.finalize_started_opportunities(
+            datetime(2026, 1, 1, 14, 0, tzinfo=timezone.utc)
+        )
+        self.assertEqual(finalized, 0)
+
     def _close_fixture(self, snapshot_quote_time):
         opportunity = {
             "sport": "NBA",
