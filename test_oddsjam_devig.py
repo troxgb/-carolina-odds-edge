@@ -249,6 +249,21 @@ class PropScanTests(unittest.TestCase):
         )
         self.assertEqual(over["consensus_book_count"], 3)
 
+    def test_team_tag_on_a_player_name_still_matches_by_name(self):
+        quotes = base_quotes()
+        for quote in quotes:
+            if quote["bookmaker_key"] == "fanduel":
+                quote["player_id"] = None
+                quote["player_name"] = "Player One (CLE)"
+        result = scan_prop_ev(quotes, now=NOW)
+        over = next(
+            row
+            for row in result["opportunities"]
+            if row["bookmaker_key"] == "fanduel"
+            and row["selection"] == "Over"
+        )
+        self.assertEqual(over["consensus_book_count"], 3)
+
     def test_underdog_requires_a_clean_payout_multiplier(self):
         quotes = base_quotes(third_book="underdog", third_over=120, third_under=-150)
         for quote in quotes:

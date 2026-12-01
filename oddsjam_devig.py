@@ -18,6 +18,7 @@ CLV snapshots.
 from __future__ import annotations
 
 import math
+import re
 import unicodedata
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -50,6 +51,9 @@ def _normalize_player_name(value: Any) -> str:
     text = " ".join(str(value or "").split())
     text = unicodedata.normalize("NFKD", text)
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    # Some feeds append a team tag ("Peyton Watson (CLE)"); it is not part of
+    # the player's name and would block a cross-book match.
+    text = re.sub(r"\s*\([^)]*\)\s*$", "", text)
     parts = text.split()
     while parts and parts[-1].casefold().rstrip(".") in _PLAYER_NAME_SUFFIXES:
         parts.pop()

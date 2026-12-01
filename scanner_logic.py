@@ -705,6 +705,9 @@ def _normalize_player_name(value: Any) -> str:
     text = " ".join(str(value or "").split())
     text = unicodedata.normalize("NFKD", text)
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    # Books sometimes append a team tag ("Bubba Chandler (PIT)"); it is not
+    # part of the name, so strip it before suffix handling and comparison.
+    text = re.sub(r"\s*\([^)]*\)\s*$", "", text)
     parts = text.split()
     while parts and parts[-1].casefold().rstrip(".") in {
         suffix.rstrip(".") for suffix in _PLAYER_NAME_SUFFIXES
