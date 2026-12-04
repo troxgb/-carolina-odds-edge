@@ -2110,13 +2110,13 @@ def run_worker(
     if sports is not None:
         scan_sports = list(sports)
     else:
-        # Dynamic active-sport selection. The event list is free-tier and
-        # uncounted, so refresh it hourly: with the 24h scan window a 6h cache
-        # would keep polling a sport whose games have already finished. Only
-        # Tier 1 auto-include sports are ever scanned, and only when they have
-        # a game today or overnight. This keeps thin/obscure markets (and their
-        # limit/ban risk) out of the scan automatically.
-        events_cache = _load_cached_json("sport_events_cache.json", 3600)
+        # Dynamic active-sport selection (cached 3h; ~8 requests/day, which
+        # count against the daily quota). With the 24h scan window a longer
+        # cache would keep polling a sport whose games have already finished.
+        # Only Tier 1 auto-include sports are ever scanned, and only when they
+        # have a game today or overnight. This keeps thin/obscure markets (and
+        # their limit/ban risk) out of the scan automatically.
+        events_cache = _load_cached_json("sport_events_cache.json", 10800)
         events_by_sport: dict[str, list[dict[str, Any]]] = {}
         if events_cache is None:
             api_key_for_events = (keys_to_use[0] if keys_to_use else None) or os.getenv(
