@@ -205,6 +205,13 @@ outside version control on a schedule:
 # Times are America/New_York. Keep in sync with QUOTA_CRON_CYCLES_PER_ET_HOUR
 # and EXTRA_CRON_CYCLES_PER_ET_HOUR_BY_DOW in worker.py, which use this
 # cadence to pace daily quota spend.
+#
+# IMPORTANT: Debian/Ubuntu cron schedules entries against the *system* time
+# zone. A `TZ=` line only sets the job's environment, it does not change when
+# the job fires. Set the host to ET once, otherwise the whole table runs on
+# UTC (five hours early in winter):
+#   sudo timedatectl set-timezone America/New_York
+TZ=America/New_York
 */30 1-11 * * *  cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
 */5  11-12 * * 0 cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
 */6  12-16 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
