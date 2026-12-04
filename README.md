@@ -170,10 +170,10 @@ outside version control on a schedule:
 ```cron
 # Times are America/New_York. Keep in sync with QUOTA_CRON_CYCLES_PER_ET_HOUR
 # in worker.py, which uses this cadence to pace daily quota spend.
-*/5  0,23 * * *  cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 .venv/bin/python -u worker.py >> worker.log 2>&1
-*/30 1-11 * * *  cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 .venv/bin/python -u worker.py >> worker.log 2>&1
-*/6  12-16 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 .venv/bin/python -u worker.py >> worker.log 2>&1
-*/3  18-21 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 .venv/bin/python -u worker.py >> worker.log 2>&1
+*/30 1-11 * * *  cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
+*/6  12-16 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
+*/3  17-21 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
+*/5  22,23,0 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
 ```
 
 Use `flock` and `python -u` together: `flock` keeps two scans from running at

@@ -1042,10 +1042,10 @@ class WorkerTests(unittest.TestCase):
         self.assertLessEqual(plan["available"], CONFIG.quota_daily_total_budget)
 
     def test_cycles_remaining_before_reset_counts_the_full_day(self):
-        # 00:00 UTC is 19:00 ET; the cron model totals 176 cycles over the
+        # 00:00 UTC is 19:00 ET; the cron model totals 208 cycles over the
         # next 24 hours.
         now = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
-        self.assertEqual(cycles_remaining_before_reset(now), 176)
+        self.assertEqual(cycles_remaining_before_reset(now), 208)
 
     def test_plan_cycle_budget_paces_spend_instead_of_burning_it_all(self):
         # 01:00 ET with 40 credits left: 40 / ~174 cycles is well under one

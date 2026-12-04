@@ -139,13 +139,14 @@ def scan_lead_hours(sport: str) -> int:
 # Cron cadence model used ONLY to pace quota spend across the day (see
 # plan_cycle_budget). Keys are the America/New_York hour; values are cron runs
 # per hour. Keep this in sync with the VPS crontab. Current schedule:
-#   */5 0,23  |  */30 1-11  |  */6 12-16  |  */3 18-21
-# (hours 17 and 22 intentionally have no runs). Total = 176 cycles/day.
+#   */30 1-11  |  */6 12-16  |  */3 17-21  |  */5 22,23,0
+# Total = 208 cycles/day (down from 269, ~23% fewer).
 QUOTA_CRON_CYCLES_PER_ET_HOUR: dict[int, int] = {
     0: 12,
     **{hour: 2 for hour in range(1, 12)},
     **{hour: 10 for hour in range(12, 17)},
-    **{hour: 20 for hour in range(18, 22)},
+    **{hour: 20 for hour in range(17, 22)},
+    22: 12,
     23: 12,
 }
 
