@@ -35,6 +35,7 @@ from worker import (
     format_welcome_guide,
     _ev_rank,
     _max_retry_after_seconds,
+    alert_window_label,
     get_api_keys,
     in_ev_odds_range,
     is_game_started,
@@ -51,6 +52,9 @@ from worker import (
     should_alert_arbitrage,
     scan_lead_hours,
     sport_has_event_in_window,
+    sport_scan_priority,
+    sport_window_priority,
+    weighted_cycles_remaining,
     worker_ev_settings,
 )
 from scanner_config import CONFIG
@@ -1042,10 +1046,16 @@ class WorkerTests(unittest.TestCase):
         self.assertLessEqual(plan["available"], CONFIG.quota_daily_total_budget)
 
     def test_cycles_remaining_before_reset_counts_the_full_day(self):
-        # 00:00 UTC is 19:00 ET; the cron model totals 208 cycles over the
-        # next 24 hours.
-        now = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+        # 00:00 UTC is 19:00 ET on Monday 2026-01-05, so the quota day spans
+        # Monday evening and Tuesday with no day-specific extras: 208 cycles.
+        now = datetime(2026, 1, 6, 0, 0, tzinfo=timezone.utc)
         self.assertEqual(cycles_remaining_before_reset(now), 208)
+
+    def test_cycles_remaining_includes_day_specific_cron_additions(self):
+        # 2026-01-11 00:00 UTC is Saturday 19:00 ET; the next quota day
+        # includes Sunday's */5 11-12 inactive-list runs (+24 cycles).
+        now = datetime(2026, 1, 11, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(cycles_remaining_before_reset(now), 232)
 
     def test_plan_cycle_budget_paces_spend_instead_of_burning_it_all(self):
         # 01:00 ET with 40 credits left: 40 / ~174 cycles is well under one
@@ -1059,6 +1069,122 @@ class WorkerTests(unittest.TestCase):
             plan = plan_cycle_budget(["key_1"], sports, now, None)
         self.assertFalse(plan["skipped"])
         self.assertEqual(plan["sports"], ["NBA"])
+
+    def test_sport_window_priority_matches_et_windows(self):
+        # Tuesday 2026-01-06: 10:00 ET is the NBA morning-opener window,
+        # 15:00 ET is the lull, 17:15 ET is the injury-report window.
+        self.assertEqual(
+            sport_window_priority(
+                "NBA", datetime(2026, 1, 6, 15, 0, tzinfo=timezone.utc)
+            ),
+            1.0,
+        )
+        self.assertEqual(
+            sport_window_priority(
+                "NBA", datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc)
+            ),
+            0.0,
+        )
+        self.assertEqual(
+            sport_window_priority(
+                "NBA", datetime(2026, 1, 6, 22, 15, tzinfo=timezone.utc)
+            ),
+            1.0,
+        )
+
+    def test_sport_window_priority_uses_nfl_day_override(self):
+        # Sunday 11:30 ET is the inactive-list window; the same clock on a
+        # Wednesday is not.
+        self.assertEqual(
+            sport_window_priority(
+                "NFL", datetime(2026, 1, 11, 16, 30, tzinfo=timezone.utc)
+            ),
+            1.0,
+        )
+        self.assertEqual(
+            sport_window_priority(
+                "NFL", datetime(2026, 1, 7, 16, 30, tzinfo=timezone.utc)
+            ),
+            0.0,
+        )
+        # Thursday 16:00 ET is a prop-opener window.
+        self.assertEqual(
+            sport_window_priority(
+                "NFL", datetime(2026, 1, 8, 21, 0, tzinfo=timezone.utc)
+            ),
+            1.0,
+        )
+
+    def test_sport_scan_priority_adds_imminent_game(self):
+        now = datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc)  # 15:00 ET
+        soon = [{"commence_time": "2026-01-06T21:30:00Z"}]
+        later = [{"commence_time": "2026-01-07T02:00:00Z"}]
+        self.assertEqual(sport_scan_priority("NBA", soon, now, 3.0), 1.0)
+        self.assertEqual(sport_scan_priority("NBA", later, now, 3.0), 0.0)
+
+    def test_alert_window_label_distinguishes_openers_from_lineups(self):
+        self.assertEqual(
+            alert_window_label(
+                "NBA", datetime(2026, 1, 6, 15, 0, tzinfo=timezone.utc)
+            ),
+            "opener",
+        )
+        self.assertEqual(
+            alert_window_label(
+                "NBA", datetime(2026, 1, 6, 22, 15, tzinfo=timezone.utc)
+            ),
+            "lineup/news",
+        )
+        self.assertEqual(
+            alert_window_label(
+                "NBA", datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc)
+            ),
+            "",
+        )
+        # A game inside the final 90 minutes is a lineup/news window even
+        # outside the sport's clock window.
+        self.assertEqual(
+            alert_window_label(
+                "NBA",
+                datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc),
+                kickoff_minutes=45,
+            ),
+            "lineup/news",
+        )
+        self.assertEqual(
+            alert_window_label(
+                "NBA",
+                datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc),
+                kickoff_minutes=180,
+            ),
+            "",
+        )
+
+    def test_plan_cycle_budget_keeps_window_sport_when_trimming(self):
+        # 10:00 ET, only one sport's worth of credits: NBA is in its opener
+        # window, so it must win the slot over the first-listed NHL.
+        now = datetime(2026, 1, 6, 15, 0, tzinfo=timezone.utc)
+        with patch("worker.remaining_quota_for_key", return_value=2), patch(
+            "worker._load_cached_json", return_value={}
+        ):
+            plan = plan_cycle_budget(
+                ["key_1"],
+                ["NHL", "NBA"],
+                now,
+                None,
+                sport_priority={"NHL": 0.0, "NBA": 1.0},
+            )
+        self.assertFalse(plan["skipped"])
+        self.assertEqual(plan["sports"], ["NBA"])
+
+    def test_weighted_cycles_favour_the_evening_over_the_lull(self):
+        # The weighted total from the lull includes the high-value evening, so
+        # it must exceed the weighted total measured once the evening starts.
+        lull = datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc)  # 15:00 ET
+        evening = datetime(2026, 1, 6, 23, 0, tzinfo=timezone.utc)  # 18:00 ET
+        self.assertGreater(
+            weighted_cycles_remaining(lull), weighted_cycles_remaining(evening)
+        )
 
     def test_fetch_odds_with_fallback_success_on_first_key(self):
         with patch("worker.run_api") as mock_run_api:

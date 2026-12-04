@@ -143,6 +143,10 @@ class ScannerConfig:
     # this during the 12:00-17:00 ET ramp, so midday scanning cannot spend the
     # evening's line-movement budget.
     quota_prime_reserve_requests: int = 600
+    # Start treating a sport as "in its high-value window" this many minutes
+    # before the window opens, so the first scan lands on the opener/release
+    # instead of missing it by one cron tick.
+    sport_window_pre_minutes: int = 15
 
     # --- Player prop +EV (multi-book consensus) -----------------------------
     # Props get their own +EV path because no single book prices every player.

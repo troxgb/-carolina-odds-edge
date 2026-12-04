@@ -170,11 +170,181 @@ def cycles_remaining_before_reset(now_utc: datetime) -> int:
         ) + timedelta(hours=1)
         if next_hour > reset:
             next_hour = reset
-        et_hour = cursor.astimezone(ET_ZONE).hour
+        et_now = cursor.astimezone(ET_ZONE)
+        cycles = QUOTA_CRON_CYCLES_PER_ET_HOUR.get(et_now.hour, 0)
+        cycles += EXTRA_CRON_CYCLES_PER_ET_HOUR_BY_DOW.get(
+            et_now.weekday(), {}
+        ).get(et_now.hour, 0)
         fraction = (next_hour - cursor).total_seconds() / 3600.0
-        total += QUOTA_CRON_CYCLES_PER_ET_HOUR.get(et_hour, 0) * fraction
+        total += cycles * fraction
         cursor = next_hour
     return max(1, int(round(total)))
+
+
+def weighted_cycles_remaining(now_utc: datetime) -> float:
+    """Cycles left, weighted by the market-activity curve.
+
+    Used by the planner so the same credit budget buys more scans during the
+    lineup/injury windows and fewer during the mid-afternoon lull. Because the
+    planner divides by this weighted total, the allocation still sums to the
+    available credits.
+    """
+    now_utc = now_utc.astimezone(timezone.utc)
+    reset = (
+        now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+        + timedelta(days=1)
+    )
+    total = 0.0
+    cursor = now_utc
+    while cursor < reset:
+        next_hour = cursor.replace(
+            minute=0, second=0, microsecond=0
+        ) + timedelta(hours=1)
+        if next_hour > reset:
+            next_hour = reset
+        et_now = cursor.astimezone(ET_ZONE)
+        cycles = QUOTA_CRON_CYCLES_PER_ET_HOUR.get(et_now.hour, 0)
+        cycles += EXTRA_CRON_CYCLES_PER_ET_HOUR_BY_DOW.get(
+            et_now.weekday(), {}
+        ).get(et_now.hour, 0)
+        weight = QUOTA_ACTIVITY_WEIGHT_BY_ET_HOUR.get(et_now.hour, 1.0)
+        fraction = (next_hour - cursor).total_seconds() / 3600.0
+        total += cycles * weight * fraction
+        cursor = next_hour
+    return max(1.0, total)
+
+
+# ---------------------------------------------------------------------------
+# Sport-specific alert windows (America/New_York)
+# ---------------------------------------------------------------------------
+# Prop edges cluster around two events: the first soft-book opener and the
+# moment lineups/injury reports land. Sharp books reprice in seconds; retail
+# books lag 30-120s. These windows tell the planner where to spend the limited
+# credits. They never suppress a +EV alert: an edge outside a window still
+# sends, it just does not get a scan/credit boost.
+SPORT_PRIME_WINDOWS_ET: dict[str, list[tuple[float, float]]] = {
+    "NBA": [(10.0, 13.0), (17.0, 19.5)],  # morning openers + injury report/tip
+    "WNBA": [(10.0, 13.0), (17.0, 19.5)],
+    "NHL": [(11.0, 13.0), (18.0, 19.0)],  # morning skate + warmups
+    "MLB": [(11.0, 14.0), (16.0, 18.5)],  # afternoon/evening lineups
+    # NFL is day-specific (see SPORT_PRIME_WINDOWS_ET_BY_DOW below).
+    "NCAAF": [(9.0, 12.0)],               # game-day morning availability
+    "NCAAB": [(9.0, 12.0)],
+    "UFC": [(19.0, 22.0)],                # fight-week/weigh-in movement
+}
+
+# Day-of-week overrides (Monday=0) where the generic window is wrong. NFL
+# props drop Thursday/Friday and inactive lists land Sunday late morning.
+SPORT_PRIME_WINDOWS_ET_BY_DOW: dict[str, dict[int, list[tuple[float, float]]]] = {
+    "NFL": {
+        0: [(19.0, 21.0)],   # Monday night
+        3: [(15.0, 18.0)],   # Thursday openers
+        4: [(15.0, 18.0)],   # Friday openers
+        6: [(11.5, 12.5)],   # Sunday inactive lists
+    },
+}
+
+# Relative credit weight per ET hour for quota pacing. Derived from the union
+# of the windows above: lineups and injury reports get the most, the
+# mid-afternoon lull the least. The planner normalises by the weighted cycles
+# left, so only the ratios matter.
+QUOTA_ACTIVITY_WEIGHT_BY_ET_HOUR: dict[int, float] = {
+    0: 0.8, 1: 0.8, 2: 0.8, 3: 0.8, 4: 0.8, 5: 0.8, 6: 0.8,
+    7: 0.9, 8: 1.0,
+    9: 1.2, 10: 1.5, 11: 1.6, 12: 1.6, 13: 1.3,
+    14: 0.9, 15: 0.9, 16: 1.0,
+    17: 1.5, 18: 1.7, 19: 1.7, 20: 1.4, 21: 1.2,
+    22: 1.0, 23: 0.9,
+}
+
+# Day-specific cron additions, kept in sync with the crontab. They only add
+# cycles on the day the window actually matters, so the daily average stays
+# near 208. The weekday afternoon ramp is already */6 12-16, which covers the
+# Thursday/Friday NFL prop openers without another line.
+EXTRA_CRON_CYCLES_PER_ET_HOUR_BY_DOW: dict[int, dict[int, int]] = {
+    6: {11: 12, 12: 12},  # Sunday: */5 11-12 (NFL inactive lists)
+}
+
+
+def _active_sport_window(
+    sport: str,
+    now_utc: datetime,
+    *,
+    pre_minutes: int | None = None,
+) -> tuple[float, float] | None:
+    """The (start, end) ET window the sport is currently in, or None."""
+    sport = str(sport).upper()
+    et_now = now_utc.astimezone(ET_ZONE)
+    hour = et_now.hour + et_now.minute / 60.0
+    pre = (
+        CONFIG.sport_window_pre_minutes if pre_minutes is None else pre_minutes
+    ) / 60.0
+    by_dow = SPORT_PRIME_WINDOWS_ET_BY_DOW.get(sport)
+    if by_dow is not None:
+        # A day map fully overrides the generic windows: NFL has no prop
+        # window on a Wednesday even though its Thursday/Friday window exists.
+        windows = by_dow.get(et_now.weekday(), [])
+    else:
+        windows = SPORT_PRIME_WINDOWS_ET.get(sport, [])
+    for start, end in windows:
+        if start - pre <= hour < end:
+            return start, end
+    return None
+
+
+def sport_window_priority(sport: str, now_utc: datetime) -> float:
+    """1.0 when the sport is inside a high-value alert window, else 0.0."""
+    return 1.0 if _active_sport_window(sport, now_utc) else 0.0
+
+
+def sport_proximity_priority(
+    events: list[dict[str, Any]] | None,
+    now_utc: datetime,
+    lead_hours: float,
+) -> float:
+    """1.0 when a game starts inside the alert lead window (lineup/news time)."""
+    cutoff = now_utc + timedelta(hours=lead_hours)
+    for event in events or []:
+        if event.get("completed"):
+            continue
+        commence = _parse_utc(event.get("commence_time"))
+        if commence is not None and now_utc <= commence <= cutoff:
+            return 1.0
+    return 0.0
+
+
+def sport_scan_priority(
+    sport: str,
+    events: list[dict[str, Any]] | None,
+    now_utc: datetime,
+    lead_hours: float,
+) -> float:
+    """Combined scan priority: 0 normal, 1 window, 2 window + imminent game."""
+    return min(
+        2.0,
+        sport_window_priority(sport, now_utc)
+        + sport_proximity_priority(events, now_utc, lead_hours),
+    )
+
+
+def alert_window_label(
+    sport: str,
+    now_utc: datetime,
+    kickoff_minutes: float | None = None,
+) -> str:
+    """Human label for a high-value window, or '' outside one.
+
+    A game inside the final 90 minutes is always tagged ``lineup/news`` even
+    outside the sport's clock window: that is when pre-tip scratches and
+    inactive lists land.
+    """
+    active = _active_sport_window(sport, now_utc)
+    if active is None:
+        if kickoff_minutes is not None and 0 <= kickoff_minutes <= 90:
+            return "lineup/news"
+        return ""
+    start, _end = active
+    return "opener" if start < 14 else "lineup/news"
 
 
 def sport_has_event_in_window(
@@ -436,6 +606,7 @@ def plan_cycle_budget(
     now_utc: datetime,
     quota_state_file: str | None,
     *,
+    sport_priority: dict[str, float] | None = None,
     config=CONFIG,
 ) -> dict[str, Any]:
     """Decide which sports and auxiliary fetches fit in today's quota budget.
@@ -509,15 +680,27 @@ def plan_cycle_budget(
         }
 
     # Pace the spend: divide what is left by the cycles left before the 00:00
-    # UTC reset. Without this the planner happily scans every sport every cycle
-    # and exhausts both keys by ~20:00 UTC. ``max_sports`` is the hard ceiling
-    # from remaining credits; ``paced_sports`` is the even daily pace. Always
-    # allow one sport per cycle when a full call is affordable so tail credits
-    # are not stranded at the reset, but never exceed the pace otherwise.
-    cycles_left = cycles_remaining_before_reset(now_utc)
+    # UTC reset, weighted by the market-activity curve so lineup/injury windows
+    # get a bigger share than the mid-afternoon lull. Without pacing the planner
+    # scans every sport every cycle and exhausts both keys by ~20:00 UTC.
+    # ``max_sports`` is the hard ceiling from remaining credits; ``paced_sports``
+    # is the activity-weighted pace. Always allow one sport per cycle when a
+    # full call is affordable so tail credits are not stranded at the reset.
+    weight = QUOTA_ACTIVITY_WEIGHT_BY_ET_HOUR.get(et_now.hour, 1.0)
+    weighted_cycles = weighted_cycles_remaining(now_utc)
     affordable_sports = int(available // cost_per_call)
-    paced_sports = int((available / cycles_left) // cost_per_call)
+    paced_sports = int(
+        (available * weight / weighted_cycles) // cost_per_call
+    )
     max_sports = min(affordable_sports, max(paced_sports, 1))
+
+    # Spend the limited slots on the sports currently in a high-value window
+    # (or with a game inside the alert lead) before the rest.
+    if sport_priority:
+        scan_sports = sorted(
+            scan_sports,
+            key=lambda sport: -float(sport_priority.get(sport, 0.0)),
+        )
 
     allowed_sports = scan_sports[: max(0, min(len(scan_sports), max_sports))]
     if not allowed_sports:
@@ -937,9 +1120,16 @@ def format_telegram_alert(opp: dict[str, Any]) -> str:
         if prop
         else "🚨 <b>+EV Bet Opportunity</b> 🚨"
     )
+    window_label = str(opp.get("alert_window") or "").strip()
+    window_line = (
+        f"\n🕒 <b>Window:</b> {_escaped(window_label)} "
+        "<i>(high line movement)</i>"
+        if window_label
+        else ""
+    )
     return (
         f"{header}\n\n"
-        f"🏆 <b>Sport:</b> {sport}\n"
+        f"🏆 <b>Sport:</b> {sport}{window_line}\n"
         f"⚔️ <b>Matchup:</b> {matchup}\n"
         f"🎯 <b>Bet / Line:</b> {bet_line}\n"
         f"💰 <b>Odds:</b> {_escaped(odds_str)}{exec_line}\n"
@@ -2104,6 +2294,7 @@ def run_worker(
         keys_to_use = get_api_keys(now_utc)
 
     cached_payload = load_cached_odds(cache_file)
+    events_by_sport: dict[str, list[dict[str, Any]]] = {}
     if sports is not None:
         scan_sports = list(sports)
     else:
@@ -2114,7 +2305,6 @@ def run_worker(
         # have a game today or overnight. This keeps thin/obscure markets (and
         # their limit/ban risk) out of the scan automatically.
         events_cache = _load_cached_json("sport_events_cache.json", 10800)
-        events_by_sport: dict[str, list[dict[str, Any]]] = {}
         if events_cache is None:
             api_key_for_events = (keys_to_use[0] if keys_to_use else None) or os.getenv(
                 "PROPLINE_API_KEY_1", os.getenv("PROPLINE_API_KEY", "")
@@ -2195,12 +2385,29 @@ def run_worker(
             "arb_alerts_sent": 0,
         }
 
+    # Rank sports by the current alert window and game proximity so, when the
+    # budget only covers some of them, the credits go to the sport whose
+    # openers/lineups are moving right now.
+    sport_priority = {
+        sport: sport_scan_priority(
+            sport,
+            events_by_sport.get(sport, []) or [],
+            now_utc,
+            EV_ALERT_LEAD_HOURS,
+        )
+        for sport in scan_sports
+    }
+
     # Quota gate: decide what this cycle can afford before any request leaves
     # the box. This is the worker-side counterpart to the cron cadence, and it
     # is what keeps a 12:00-24:00 UTC key from dying mid-prime while the other
     # key still has hundreds of requests left.
     budget_plan = plan_cycle_budget(
-        keys_to_use, scan_sports, now_utc, quota_state_file
+        keys_to_use,
+        scan_sports,
+        now_utc,
+        quota_state_file,
+        sport_priority=sport_priority,
     )
     if budget_plan["skipped"]:
         print(
@@ -2508,6 +2715,9 @@ def run_worker(
         alert_key = build_alert_key(opportunity)
         ev = float(opportunity.get("ev_pct", 0.0))
         kickoff_minutes = minutes_to_kickoff(opportunity, now_utc)
+        opportunity["alert_window"] = alert_window_label(
+            opportunity.get("sport"), now_utc, kickoff_minutes
+        )
 
         message = format_telegram_alert(opportunity)
         if alerts_configured and not dry_run:

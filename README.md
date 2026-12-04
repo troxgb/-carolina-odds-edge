@@ -52,6 +52,40 @@ that cannot produce an alert. This is a quota optimization: a sport with no
 game today or overnight is logged and skipped. When no sport qualifies, the
 previous cached scan is used as a fallback rather than fetching an empty slate.
 
+### Sport alert windows
+
+Prop edges cluster around the first soft-book opener and the moment lineups or
+injury reports land: sharp books reprice in seconds while retail books lag
+30-120s. `SPORT_PRIME_WINDOWS_ET` in `worker.py` encodes the high-value ET
+windows per sport (NBA 10:00-13:00 and 17:00-19:30, NHL 11:00-13:00 and
+18:00-19:00, NFL Thursday/Friday afternoons plus the Sunday 11:30 inactive
+list, college game-day mornings, and so on), with day-of-week overrides for
+the NFL. `SPORT_PRIME_WINDOWS_ET_BY_DOW` handles the day-specific cases.
+
+The windows do two things:
+
+- **Scan priority.** When the quota planner can only afford some of the active
+  sports, it sorts by `sport_scan_priority` (in a prime window, or a game
+  inside the 3h alert lead) so the credits go to the sport that is moving.
+- **Activity-weighted pacing.** `QUOTA_ACTIVITY_WEIGHT_BY_ET_HOUR` gives the
+  lineup/injury hours a larger share of the daily credit budget and the
+  mid-afternoon lull a smaller one. The weights are normalised by the cycles
+  left, so the day still sums to the same 1,900 usable credits.
+
+Windows never suppress an alert: a qualifying +EV edge outside a window still
+sends. Alerts that land inside one carry a `🕒 Window: opener` or
+`🕒 Window: lineup/news` line so the bettor knows to execute immediately.
+
+**Polling reality.** The account ceiling is 2,000 credits/day and a
+props+fees `/odds` call costs ~1.5, so the hard ceiling is ~1,330 sport-calls
+per day. With 3-4 active sports that is a ~3-5 minute average cadence, not the
+10-15 second polling suggested for news windows: 10-second polling for 2.5
+hours alone would be 900 cycles, or ~5,400 sport-calls at 6 sports. The cron
+therefore ramps to every 6 minutes through the afternoon and every 3 minutes
+during the 17:00-22:00 ET peak, and adds `*/5 11-12` on Sundays for the NFL
+inactive-list window, rather than polling every few seconds all day. The
+`*/6 12-16` ramp already covers the Thursday/Friday NFL prop openers.
+
 ### Liquidity and executable odds
 
 `liquidity` is the size available at the quoted price. Only exchange-style
@@ -169,8 +203,10 @@ outside version control on a schedule:
 
 ```cron
 # Times are America/New_York. Keep in sync with QUOTA_CRON_CYCLES_PER_ET_HOUR
-# in worker.py, which uses this cadence to pace daily quota spend.
+# and EXTRA_CRON_CYCLES_PER_ET_HOUR_BY_DOW in worker.py, which use this
+# cadence to pace daily quota spend.
 */30 1-11 * * *  cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
+*/5  11-12 * * 0 cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
 */6  12-16 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
 */3  17-21 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
 */5  22,23,0 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
