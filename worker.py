@@ -108,9 +108,6 @@ AUTO_INCLUDE_SPORTS = {
     "UFC",
 }
 
-# How far ahead a sport needs an event to be considered "in season".
-SPORT_LOOKAHEAD_DAYS = 7
-
 # Never scan a sport that has no game inside this window. Alerts are already
 # gated to 3h before kickoff, so polling a sport whose next game is 2-7 days
 # away spends /odds credits on lines that cannot produce an alert. 24h keeps
