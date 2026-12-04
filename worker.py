@@ -2790,7 +2790,7 @@ def run_worker(
     # the planner's remaining-credit math).
     moved_props = detect_surge_moved_props(
         quotes, (cached_payload or {}).get("quotes") or []
-    )
+    ) if not dry_run else {}
     for sport, moved in sorted(moved_props.items()):
         if moved < SURGE_PROP_MOVE_THRESHOLD:
             continue
@@ -2988,14 +2988,16 @@ def run_worker(
     )
 
     # Persist per-sport poll state: last scan timestamp (drives cooldown gates)
-    # and surge windows (drives cooldown lift + priority boost).
-    for sport in scan_sports:
-        entry = poll_state.setdefault(sport, {})
-        entry["last_scanned_at"] = now_ts
-        entry["surge_until"] = (
-            now_ts + SURGE_WINDOW_SECONDS if sport in surge_sports else None
-        )
-    save_poll_state(POLL_STATE_FILE, poll_state)
+    # and surge windows (drives cooldown lift + priority boost). Dry runs must
+    # not advance cooldown bookkeeping or write surge state.
+    if not dry_run:
+        for sport in scan_sports:
+            entry = poll_state.setdefault(sport, {})
+            entry["last_scanned_at"] = now_ts
+            entry["surge_until"] = (
+                now_ts + SURGE_WINDOW_SECONDS if sport in surge_sports else None
+            )
+        save_poll_state(POLL_STATE_FILE, poll_state)
 
     snapshots = scan_res.get("pinnacle_snapshots")
     if snapshots is not None and not dry_run:
