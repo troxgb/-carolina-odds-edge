@@ -101,6 +101,27 @@ the least-polled part of the day), every 6 minutes through the afternoon,
 every 3 minutes during the 17:00-22:00 ET peak, and adds `*/5 11-12` on
 Sundays for the NFL inactive-list window.
 
+#### Dynamic polling tiers (cooldown gates)
+
+The cron cadence is still the ticker, but each scan now derives a per-sport
+**poll tier** from the live slate countdown and enforces a **cooldown** before
+spending `/odds` credits again. State lives in `poll_state.json`
+(`last_scanned_at` + per-sport `surge_until`).
+
+- **Crunch** (`0-90 min` before kickoff): cooldown `0s` — scan on every cron tick.
+- **Pre-Game** (`90-240 min` before kickoff): cooldown `360s` (6 min).
+- **Standard** (`4h-24h` before kickoff, incl. the NFL opener lead): cooldown
+  `900s` (15 min).
+- **Surge**: when >= 3 consensus prop lines move >= 10¢ (or change line value)
+  between consecutive scans, the sport's cooldown drops to `0s` and its
+  `sport_scan_priority` is boosted to the top of the quota plan for a 10-minute
+  surge window.
+
+Sports with no event inside the 24h scan window stay skipped entirely (no Idle
+poll added). Surge is strictly quota-gated: it never bypasses
+`plan_cycle_budget` or the 600-credit prime reserve; the boost only re-ranks
+within the sports the planner already deemed affordable.
+
 ### Liquidity and executable odds
 
 `liquidity` is the size available at the quoted price. Only exchange-style

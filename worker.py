@@ -133,6 +133,168 @@ def scan_lead_hours(sport: str) -> int:
     return min(lead, MAX_SCAN_LEAD_HOURS)
 
 
+# ---------------------------------------------------------------------------
+# Dynamic polling tiers (per-sport cooldown gates)
+# ---------------------------------------------------------------------------
+# The worker stays a one-shot cron process (no daemon/loop). Each cycle derives
+# a per-sport poll tier from the live slate countdown and enforces a cooldown
+# before spending /odds credits again. Cooldown ``0`` means "scan on this cron
+# tick"; positive cooldowns are floored at MIN_POLL_INTERVAL_SECONDS.
+POLL_COOLDOWN_SECONDS_BY_TIER: dict[str, float] = {
+    # 0-90 min before kickoff: official inactives / starting lineups / late
+    # scratches land, so the sport scans on every cron tick.
+    "crunch": 0.0,
+    # 90-240 min before kickoff: early lineup drops / shootarounds.
+    "pregame": 360.0,
+    # 4h-24h before kickoff: morning openers and the standard pre-kickoff slate.
+    "standard": 900.0,
+    # Breaking-news surge: cooldown lifted so the sport scans immediately.
+    "surge": 0.0,
+}
+MIN_POLL_INTERVAL_SECONDS = 60.0
+SURGE_WINDOW_SECONDS = 10 * 60
+SURGE_PROP_MOVE_CENTS = 10
+SURGE_PROP_MOVE_THRESHOLD = 3
+POLL_STATE_FILE = os.getenv("POLL_STATE_FILE", "poll_state.json")
+
+
+def sport_minutes_to_next_start(
+    sport: str,
+    events: list[dict[str, Any]] | None,
+    now_utc: datetime,
+) -> float | None:
+    """Minutes to the soonest unstarted (or live) kickoff within the scan window."""
+    cutoff = now_utc + timedelta(hours=scan_lead_hours(sport))
+    best: float | None = None
+    for event in events or []:
+        if event.get("completed"):
+            continue
+        if event.get("live"):
+            best = 0.0 if best is None else min(best, 0.0)
+            continue
+        commence = _parse_utc(event.get("commence_time"))
+        if commence is None or commence < now_utc or commence > cutoff:
+            continue
+        minutes = (commence - now_utc).total_seconds() / 60.0
+        if best is None or minutes < best:
+            best = minutes
+    return best
+
+
+def poll_tier(
+    sport: str,
+    events: list[dict[str, Any]] | None,
+    now_utc: datetime,
+    *,
+    surge_remaining: float = 0.0,
+) -> str:
+    """Current poll tier for a sport: idle / standard / pregame / crunch / surge."""
+    if surge_remaining > 0:
+        return "surge"
+    minutes = sport_minutes_to_next_start(sport, events, now_utc)
+    if minutes is None:
+        return "idle"
+    if minutes <= 90:
+        return "crunch"
+    if minutes <= 240:
+        return "pregame"
+    return "standard"
+
+
+def poll_cooldown_seconds(tier: str) -> float:
+    """Cooldown (seconds) before the next scan of this sport is warranted."""
+    cooldown = POLL_COOLDOWN_SECONDS_BY_TIER.get(
+        tier, POLL_COOLDOWN_SECONDS_BY_TIER["standard"]
+    )
+    if cooldown <= 0:
+        return 0.0
+    return max(cooldown, MIN_POLL_INTERVAL_SECONDS)
+
+
+def surge_remaining_seconds(surge_until: Any, now_utc: datetime) -> float:
+    """Seconds left in a sport's surge window; 0.0 when not surging."""
+    try:
+        until = float(surge_until) if surge_until is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, until - now_utc.timestamp())
+
+
+def load_poll_state(path: str = POLL_STATE_FILE) -> dict[str, Any]:
+    """Per-sport poll state: ``last_scanned_at`` + ``surge_until``."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def save_poll_state(path: str, state: dict[str, Any]) -> None:
+    _atomic_write_json(path, state)
+
+
+def _prop_identity(quote: dict[str, Any]) -> tuple[str, str, str, str]:
+    """Stable identity of one prop line: (event, market, player, line)."""
+    player = str(
+        quote.get("player_id")
+        or _normalize_player_name(quote.get("player_name"))
+        or ""
+    )
+    return (
+        str(quote.get("event_id") or quote.get("game_id") or ""),
+        str(quote.get("market") or quote.get("market_key") or ""),
+        player,
+        str(quote.get("line") if quote.get("line") is not None else quote.get("point") or ""),
+    )
+
+
+def _prop_moved_since(previous: dict[str, Any], current: dict[str, Any]) -> bool:
+    """True when a prop line moved >= SURGE_PROP_MOVE_CENTS (American odds) or changed line value."""
+    prev_american = previous.get("odds_american")
+    curr_american = current.get("odds_american")
+    if isinstance(prev_american, (int, float)) and isinstance(curr_american, (int, float)):
+        if abs(float(prev_american) - float(curr_american)) >= SURGE_PROP_MOVE_CENTS:
+            return True
+    prev_line = previous.get("line")
+    curr_line = current.get("line")
+    if prev_line is None or curr_line is None:
+        if prev_line != curr_line:
+            return True
+    elif float(prev_line) != float(curr_line):
+        return True
+    return False
+
+
+def detect_surge_moved_props(
+    quotes: list[dict[str, Any]] | None,
+    previous_quotes: list[dict[str, Any]] | None,
+) -> dict[str, int]:
+    """Per-sport count of distinct prop lines that moved >= SURGE_PROP_MOVE_CENTS
+    since the previous scan snapshot (consecutive-poll momentum).
+
+    Returns a mapping of ``sport -> moved_prop_count``. Only player-prop quotes
+    are considered, and each prop line is tracked once per sport via its identity.
+    """
+    previous_by_sport: dict[str, dict[tuple[str, str, str, str], dict[str, Any]]] = {}
+    for quote in previous_quotes or []:
+        if not is_player_prop_quote(quote):
+            continue
+        sport = str(quote.get("sport") or "")
+        previous_by_sport.setdefault(sport, {})[_prop_identity(quote)] = quote
+    moved_keys: dict[str, set[tuple[str, str, str, str]]] = {}
+    for quote in quotes or []:
+        if not is_player_prop_quote(quote):
+            continue
+        sport = str(quote.get("sport") or "")
+        bucket = previous_by_sport.setdefault(sport, {})
+        key = _prop_identity(quote)
+        if key in bucket and _prop_moved_since(bucket[key], quote):
+            bucket[key] = quote
+            moved_keys.setdefault(sport, set()).add(key)
+    return {sport: len(keys) for sport, keys in moved_keys.items()}
+
+
 # Cron cadence model used ONLY to pace quota spend across the day (see
 # plan_cycle_budget). Keys are the America/New_York hour; values are cron runs
 # per hour. Keep this in sync with the VPS crontab. Current schedule:
@@ -2404,6 +2566,8 @@ def run_worker(
         keys_to_use = get_api_keys(now_utc)
 
     cached_payload = load_cached_odds(cache_file)
+    poll_state = load_poll_state()
+    surge_sports: set[str] = set()
     events_by_sport: dict[str, list[dict[str, Any]]] = {}
     if sports is not None:
         scan_sports = list(sports)
@@ -2431,15 +2595,40 @@ def run_worker(
         for sport in ACTIVE_SPORTS:
             if sport not in AUTO_INCLUDE_SPORTS:
                 continue
-            if sport_has_event_in_window(
-                sport, events_by_sport.get(sport, []) or [], now_for_events
-            ):
-                scan_sports.append(sport)
-            else:
+            events_for_sport = events_by_sport.get(sport, []) or []
+            if not sport_has_event_in_window(sport, events_for_sport, now_for_events):
                 print(
                     f"Skipping {sport}: no event within {scan_lead_hours(sport)}h "
                     "of now (outside its scan window)."
                 )
+                continue
+            state_entry = poll_state.get(sport) or {}
+            surge_remaining = surge_remaining_seconds(
+                state_entry.get("surge_until"), now_for_events
+            )
+            tier = poll_tier(
+                sport,
+                events_for_sport,
+                now_for_events,
+                surge_remaining=surge_remaining,
+            )
+            cooldown = poll_cooldown_seconds(tier)
+            last_scanned = state_entry.get("last_scanned_at")
+            in_cooldown = False
+            if last_scanned is not None:
+                try:
+                    elapsed = now_for_events.timestamp() - float(last_scanned)
+                except (TypeError, ValueError):
+                    elapsed = float("inf")
+                in_cooldown = elapsed < cooldown
+            if tier == "idle" or in_cooldown:
+                print(
+                    f"Skipping {sport}: poll cooldown active "
+                    f"(tier={tier}, cooldown={cooldown}s)."
+                )
+                continue
+            print(f"Poll tier for {sport}: {tier} (cooldown={cooldown}s).")
+            scan_sports.append(sport)
         if not scan_sports and not any(events_by_sport.values()):
             # Every sport came back empty, which usually means the free event
             # feed failed rather than that the whole slate is dark. Fall back
@@ -2593,6 +2782,39 @@ def run_worker(
         print(f"API Warning: {warning}")
 
     print(f"Fetched {len(quotes)} quotes across {len(scan_sports)} sports.")
+
+    # Market-volatility "Surge Mode": count consensus prop lines that moved
+    # >= SURGE_PROP_MOVE_CENTS since the previous scan snapshot. If >=
+    # SURGE_PROP_MOVE_THRESHOLD moved in one cycle, lift the sport's cooldown
+    # and boost its scan priority for the surge window (still quota-gated by
+    # the planner's remaining-credit math).
+    moved_props = detect_surge_moved_props(
+        quotes, (cached_payload or {}).get("quotes") or []
+    )
+    for sport, moved in sorted(moved_props.items()):
+        if moved < SURGE_PROP_MOVE_THRESHOLD:
+            continue
+        surge_sports.add(sport)
+        poll_state.setdefault(sport, {})["surge_until"] = (
+            time.time() + SURGE_WINDOW_SECONDS
+        )
+        print(
+            f"SURGE ACTIVATED: {sport} ({moved} props moved "
+            f">={SURGE_PROP_MOVE_CENTS}c, priority boosted)."
+        )
+
+    if surge_sports:
+        # Quota-gate Surge Mode: lift the cooldown for surging sports and
+        # boost their scan priority. The planner already trimmed this cycle to
+        # the sports the remaining credits can afford, so re-ranking within that
+        # allocation keeps the surge inside the daily budget.
+        ranked_sports = sorted(
+            scan_sports,
+            key=lambda sport: -(
+                2.0 if sport in surge_sports else float(sport_priority.get(sport) or 0.0)
+            ),
+        )
+        scan_sports = ranked_sports[: len(budget_plan["sports"])]
 
     # Resolve freshness (cached 5 min).
     freshness_payload = _load_cached_json(freshness_cache, 300)
@@ -2764,6 +2986,16 @@ def run_worker(
         f"Saved {len(quotes)} quotes, {len(valid_opportunities)} EV opps, and "
         f"{len(valid_arbs)} arbs to {cache_file}."
     )
+
+    # Persist per-sport poll state: last scan timestamp (drives cooldown gates)
+    # and surge windows (drives cooldown lift + priority boost).
+    for sport in scan_sports:
+        entry = poll_state.setdefault(sport, {})
+        entry["last_scanned_at"] = now_ts
+        entry["surge_until"] = (
+            now_ts + SURGE_WINDOW_SECONDS if sport in surge_sports else None
+        )
+    save_poll_state(POLL_STATE_FILE, poll_state)
 
     snapshots = scan_res.get("pinnacle_snapshots")
     if snapshots is not None and not dry_run:

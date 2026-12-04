@@ -28,6 +28,7 @@ from worker import (
     check_and_welcome_new_members,
     clean_expired_history,
     cycles_remaining_before_reset,
+    detect_surge_moved_props,
     ev_slate_log_line,
     fetch_odds_with_fallback,
     format_kelly_units,
@@ -42,11 +43,15 @@ from worker import (
     is_game_started,
     load_alert_history,
     load_cached_odds,
+    load_poll_state,
     plan_cycle_budget,
+    poll_cooldown_seconds,
+    poll_tier,
     refresh_game_results,
     run_worker,
     save_alert_history,
     save_cached_odds,
+    save_poll_state,
     select_ev_alerts,
     send_telegram_message,
     should_alert,
@@ -54,8 +59,10 @@ from worker import (
     scan_lead_hours,
     sport_alert_lead_window,
     sport_has_event_in_window,
+    sport_minutes_to_next_start,
     sport_scan_priority,
     sport_window_priority,
+    surge_remaining_seconds,
     weighted_cycles_remaining,
     worker_ev_settings,
 )
@@ -1178,6 +1185,106 @@ class WorkerTests(unittest.TestCase):
         now = datetime(2026, 1, 6, 15, 0, tzinfo=timezone.utc)  # 10:00 ET
         soon = [{"commence_time": "2026-01-06T17:00:00Z"}]  # 12:00 ET
         self.assertEqual(sport_scan_priority("NBA", soon, now, 3.0), 2.0)
+
+    # ------------------------------------------------------------------
+    # Dynamic polling tiers / surge mode
+    # ------------------------------------------------------------------
+
+    def test_poll_tier_crunch_within_90_minutes_of_kickoff(self):
+        # 14:00 ET scan, 14:30 ET tip -> 30 min out: crunch, cooldown 0.
+        now = datetime(2026, 1, 6, 19, 0, tzinfo=timezone.utc)
+        events = [{"commence_time": "2026-01-06T19:30:00Z"}]
+        self.assertEqual(poll_tier("NBA", events, now), "crunch")
+        self.assertEqual(poll_cooldown_seconds("crunch"), 0.0)
+
+    def test_poll_tier_uses_90_to_240_minute_pregame_boundary(self):
+        # The 90-minute mark is crunch; anything past it is pregame until 240 min.
+        now = datetime(2026, 1, 6, 19, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            poll_tier("NBA", [{"commence_time": "2026-01-06T20:30:00Z"}], now),
+            "crunch",
+        )
+        self.assertEqual(
+            poll_tier("NBA", [{"commence_time": "2026-01-06T20:31:00Z"}], now),
+            "pregame",
+        )
+        self.assertEqual(poll_cooldown_seconds("pregame"), 360.0)
+
+    def test_poll_tier_standard_between_4h_and_24h_before_kickoff(self):
+        now = datetime(2026, 1, 6, 19, 0, tzinfo=timezone.utc)
+        events = [{"commence_time": "2026-01-07T00:30:00Z"}]  # 330 min out (~5.5h)
+        self.assertEqual(poll_tier("NBA", events, now), "standard")
+        self.assertEqual(poll_cooldown_seconds("standard"), 900.0)
+
+    def test_poll_tier_idle_beyond_scan_window(self):
+        now = datetime(2026, 1, 6, 19, 0, tzinfo=timezone.utc)
+        events = [{"commence_time": "2026-01-08T02:00:00Z"}]  # ~31h out, past the 24h scan
+        self.assertEqual(poll_tier("NBA", events, now), "idle")
+
+    def test_poll_tier_surge_overrides_countdown(self):
+        now = datetime(2026, 1, 6, 19, 0, tzinfo=timezone.utc)
+        events = [{"commence_time": "2026-01-06T19:30:00Z"}]
+        self.assertEqual(poll_tier("NBA", events, now, surge_remaining=600.0), "surge")
+        self.assertEqual(poll_cooldown_seconds("surge"), 0.0)
+
+    def test_surge_remaining_seconds_counts_down_and_expires(self):
+        now = datetime(2026, 1, 6, 19, 0, tzinfo=timezone.utc)
+        self.assertEqual(surge_remaining_seconds(None, now), 0.0)
+        self.assertEqual(surge_remaining_seconds(now.timestamp() - 60, now), 0.0)
+        self.assertEqual(surge_remaining_seconds(now.timestamp() + 30, now), 30.0)
+
+    def test_poll_state_roundtrip(self):
+        path = os.path.join(self._tmp.name, "poll_state.json")
+        save_poll_state(path, {"NBA": {"last_scanned_at": 1790000000.0, "surge_until": None}})
+        state = load_poll_state(path)
+        self.assertEqual(state.get("NBA", {}).get("last_scanned_at"), 1790000000.0)
+
+    @staticmethod
+    def _prop_quote(event_id, market, player, line, odds_american, sport="NBA"):
+        return {
+            "sport": sport,
+            "event_id": event_id,
+            "market": market,
+            "is_player_prop": True,
+            "player_id": player,
+            "player_name": f"{player} (LAL)",
+            "line": line,
+            "odds_american": odds_american,
+        }
+
+    def test_surge_detection_counts_moved_props(self):
+        previous = [
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110),
+            self._prop_quote("g1", "Player Points", "Murray", 20.5, -105),
+        ]
+        current = [
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -95),
+            self._prop_quote("g1", "Player Points", "Murray", 20.5, -105),
+        ]
+        moved = detect_surge_moved_props(current, previous)
+        self.assertEqual(moved.get("NBA"), 1)
+
+    def test_surge_detection_ignores_unmoved_props(self):
+        previous = [self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110)]
+        current = [self._prop_quote("g1", "Player Points", "Jokic", 22.5, -105)]
+        self.assertEqual(detect_surge_moved_props(current, previous), {})
+
+    def test_plan_cycle_budget_respects_surge_priority_within_budget(self):
+        now = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)  # 01:00 ET
+        with patch("worker.remaining_quota_for_key", return_value=2), patch(
+            "worker._load_cached_json", return_value={}
+        ):
+            plan = plan_cycle_budget(
+                ["key_1"],
+                ["NBA", "NHL"],
+                now,
+                None,
+                sport_priority={"NBA": 2.0, "NHL": 1.0},
+            )
+        self.assertFalse(plan["skipped"])
+        # 2 credits / 1.5 per call = 1 sport, still trimmed by the remaining
+        # budget; the surge boost cannot bypass the daily quota.
+        self.assertEqual(plan["sports"], ["NBA"])
 
     def test_sport_alert_lead_window_covers_first_and_last_kickoff(self):
         now = datetime(2026, 1, 6, 15, 0, tzinfo=timezone.utc)  # 10:00 ET
