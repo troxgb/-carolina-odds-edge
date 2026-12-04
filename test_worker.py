@@ -1066,6 +1066,8 @@ class WorkerTests(unittest.TestCase):
             [
                 {"event_id": "g1", "kickoff": "2026-11-20T00:00:00+00:00"},
                 {"event_id": "g2", "kickoff": "2026-11-20T03:00:00+00:00"},
+                # A far-future game in the odds feed must not add its date.
+                {"event_id": "g3", "kickoff": "2026-12-25T00:00:00+00:00"},
             ]
         )
         evening = datetime(2026, 11, 19, 22, 0, tzinfo=timezone.utc)  # 17:00 ET
@@ -1073,8 +1075,26 @@ class WorkerTests(unittest.TestCase):
         line = ev_slate_log_line(slates, [], evening)
         self.assertIn("EV slate 2026-11-19", line)
         self.assertIn("0 of 0", line)
+        self.assertNotIn("2026-12-25", line)
         # Same betting day even after the earliest game has tipped.
         self.assertIn("EV slate 2026-11-19", ev_slate_log_line(slates, [], late))
+
+        # When an edge is alertable, the label names its betting day and the
+        # count rises to 1.
+        opp = {
+            "event_id": "g1",
+            "sport": "NBA",
+            "market": "Spread",
+            "selection": "Home",
+            "line": -3.5,
+            "sportsbook": "DraftKings",
+            "ev_pct": 6.0,
+            "odds_american": 150,
+            "kickoff": "2026-11-20T00:00:00+00:00",
+        }
+        active = ev_slate_log_line(slates, [opp], evening)
+        self.assertIn("EV slate 2026-11-19", active)
+        self.assertIn("1 of 1", active)
 
     def test_plan_cycle_budget_paces_spend_instead_of_burning_it_all(self):
         # 01:00 ET with 40 credits left: 40 / ~174 cycles is well under one

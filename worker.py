@@ -2058,23 +2058,30 @@ def ev_slate_log_line(
 ) -> str:
     """Stable one-line slate summary for the worker log.
 
-    Reports the betting day(s) in view and how many eligible edges are inside
-    their per-bet window. The old "active/inactive" wording flickered as the
-    earliest game started, which looked like alerts were being suppressed.
+    Reports the betting day(s) that actually have an alertable edge, falling
+    back to the current betting day on a quiet cycle. The old
+    "active/inactive" wording flickered as the earliest game started, which
+    looked like alerts were being suppressed. Far-future games in the odds
+    feed are ignored so the label does not balloon to a month of dates.
     """
-    in_window = sum(
-        1
+    in_window = [
+        opportunity
         for opportunity in opportunities
         if ev_alert_eligible(opportunity, slates, now_utc)
+    ]
+    days = sorted(
+        {
+            _betting_day_start(kickoff).date().isoformat()
+            for kickoff in (_event_kickoff(o) for o in in_window)
+            if kickoff is not None
+        }
     )
-    days = sorted(slate.day for slate in slates.values())
-    if days:
-        day_label = ", ".join(days)
-    else:
-        day_label = _betting_day_start(now_utc).date().isoformat()
+    if not days:
+        days = [_betting_day_start(now_utc).date().isoformat()]
     return (
-        f"EV slate {day_label}: {in_window} of {len(opportunities)} eligible "
-        "+EV opportunities are inside their pre-kickoff alert window."
+        f"EV slate {', '.join(days)}: {len(in_window)} of "
+        f"{len(opportunities)} eligible +EV opportunities are inside their "
+        "pre-kickoff alert window."
     )
 
 
