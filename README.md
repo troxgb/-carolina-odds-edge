@@ -57,30 +57,38 @@ previous cached scan is used as a fallback rather than fetching an empty slate.
 Prop edges cluster around the first soft-book opener and the moment lineups or
 injury reports land: sharp books reprice in seconds while retail books lag
 30-120s. `SPORT_PRIME_WINDOWS_ET` in `worker.py` encodes the high-value ET
-windows per sport (NBA 10:00-19:30 split into opener/lineup blocks, NHL
-11:00-13:00 and 16:00-19:30, NFL Thursday/Friday/Saturday/Monday pre-kickoff
-plus the Sunday 10:00-16:30 inactive-list and afternoon block, and college
-mid-morning through evening). `SPORT_PRIME_WINDOWS_ET_BY_DOW` handles the
-day-specific NFL cases. Each window opens at least three hours before that
-sport's typical kickoffs, so it covers the whole per-bet alert lead with no
-gap.
+windows per sport (NBA 10:00-22:00 split into opener/lineup blocks, NHL
+11:00-13:00 and 16:00-22:00, NFL Thursday/Friday/Saturday/Monday pre-kickoff
+plus the Sunday 10:00-19:45 inactive-list through Sunday-night block, and
+college mid-morning through evening). `SPORT_PRIME_WINDOWS_ET_BY_DOW` handles
+the day-specific NFL cases.
+
+The static blocks are the opener/lineup heuristic and the fallback. When the
+slate is known, `sport_alert_lead_window` adds the exact span that covers every
+per-bet alert window for that sport: first kickoff minus `EV_ALERT_LEAD_HOURS`
+through last kickoff minus `prestart_guard_minutes`. The effective window is
+the union of the static block and that precise lead, so the scan window and the
+alert window cannot disagree: a late West Coast tip or a Sunday-night kickoff
+is still "in window" instead of falling past a static end time. This aligns
+alert timing with scanning without dropping any edge. Because every eligible
+alert sits inside its own 3 h lead, every alert is inside the effective window
+by construction and gets the `🕒 Window:` tag.
 
 The windows do two things:
 
 - **Scan priority.** When the quota planner can only afford some of the active
-  sports, it sorts by `sport_scan_priority` (in a prime window, or a game
-  inside the 3h alert lead) so the credits go to the sport that is moving.
-  The game-proximity term alone covers the full alert lead, so a sport is
-  still prioritised before kickoff even when the clock is outside its block.
+  sports, it sorts by `sport_scan_priority` (in a window, or a game inside the
+  3h alert lead) so the credits go to the sport that is moving.
 - **Activity-weighted pacing.** `QUOTA_ACTIVITY_WEIGHT_BY_ET_HOUR` gives the
   lineup/injury hours a larger share of the daily credit budget and trims the
   overnight hours. The weights are normalised by the cycles left, so the day
   still sums to the same 1,900 usable credits. The old 14:00-16:00 "lull" was
   removed after the +EV log showed NBA/NCAAF edges stay dense there.
 
-Windows never suppress an alert: a qualifying +EV edge outside a window still
-sends. Alerts that land inside one carry a `🕒 Window: opener` or
-`🕒 Window: lineup/news` line so the bettor knows to execute immediately.
+Windows never suppress an alert: a qualifying +EV edge still sends whenever it
+is inside its own 30 min-3 h pre-kickoff window. Alerts carry a
+`🕒 Window: opener` or `🕒 Window: lineup/news` line whenever they are inside
+the sport's window, so the bettor knows to execute immediately.
 
 **Polling reality.** The account ceiling is 2,000 credits/day and a
 props+fees `/odds` call costs ~1.5, so the hard ceiling is ~1,330 sport-calls

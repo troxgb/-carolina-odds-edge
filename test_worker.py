@@ -52,6 +52,7 @@ from worker import (
     should_alert,
     should_alert_arbitrage,
     scan_lead_hours,
+    sport_alert_lead_window,
     sport_has_event_in_window,
     sport_scan_priority,
     sport_window_priority,
@@ -1163,12 +1164,12 @@ class WorkerTests(unittest.TestCase):
         )
 
     def test_sport_scan_priority_adds_imminent_game(self):
-        # 08:00 ET is outside every NBA clock window, so priority here comes
-        # purely from the game starting inside the 3h alert lead.
+        # 08:00 ET is outside the static NBA block, but a 09:30 tip is inside
+        # the slate's alert lead, so the widened window and proximity stack.
         now = datetime(2026, 1, 6, 13, 0, tzinfo=timezone.utc)  # 08:00 ET
         soon = [{"commence_time": "2026-01-06T14:30:00Z"}]
         later = [{"commence_time": "2026-01-06T23:00:00Z"}]
-        self.assertEqual(sport_scan_priority("NBA", soon, now, 3.0), 1.0)
+        self.assertEqual(sport_scan_priority("NBA", soon, now, 3.0), 2.0)
         self.assertEqual(sport_scan_priority("NBA", later, now, 3.0), 0.0)
 
     def test_sport_scan_priority_stacks_window_and_imminent_game(self):
@@ -1177,6 +1178,23 @@ class WorkerTests(unittest.TestCase):
         now = datetime(2026, 1, 6, 15, 0, tzinfo=timezone.utc)  # 10:00 ET
         soon = [{"commence_time": "2026-01-06T17:00:00Z"}]  # 12:00 ET
         self.assertEqual(sport_scan_priority("NBA", soon, now, 3.0), 2.0)
+
+    def test_sport_alert_lead_window_covers_first_and_last_kickoff(self):
+        now = datetime(2026, 1, 6, 15, 0, tzinfo=timezone.utc)  # 10:00 ET
+        events = [
+            {"commence_time": "2026-01-06T23:00:00Z"},  # 18:00 ET
+            {"commence_time": "2026-01-07T03:00:00Z"},  # 22:00 ET
+        ]
+        start, end = sport_alert_lead_window("NBA", events, now)
+        self.assertEqual(start, datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc))
+        self.assertEqual(end, datetime(2026, 1, 7, 2, 30, tzinfo=timezone.utc))
+
+    def test_sport_window_priority_uses_alert_lead_past_the_clock_block(self):
+        # 23:00 ET is past the static NBA block (ends 22:00), but a 01:00 ET
+        # tip is inside its alert lead, so the dynamic window still boosts it.
+        now = datetime(2026, 1, 7, 4, 0, tzinfo=timezone.utc)  # 23:00 ET
+        events = [{"commence_time": "2026-01-07T06:00:00Z"}]  # 01:00 ET
+        self.assertEqual(sport_window_priority("NBA", now, events), 1.0)
 
     def test_alert_window_label_distinguishes_openers_from_lineups(self):
         self.assertEqual(
@@ -1214,6 +1232,25 @@ class WorkerTests(unittest.TestCase):
                 kickoff_minutes=180,
             ),
             "",
+        )
+
+    def test_alert_window_label_covers_late_kickoffs(self):
+        # 20:00 ET is inside the widened NBA block, so a 22:00 tip is tagged
+        # instead of being silently blank.
+        self.assertEqual(
+            alert_window_label(
+                "NBA", datetime(2026, 1, 7, 1, 0, tzinfo=timezone.utc)
+            ),
+            "lineup/news",
+        )
+
+    def test_alert_window_label_uses_the_slate_alert_lead(self):
+        # 23:00 ET is past the static block, but a 01:00 ET tip is inside its
+        # alert lead, so the dynamic window tags the bet.
+        now = datetime(2026, 1, 7, 4, 0, tzinfo=timezone.utc)  # 23:00 ET
+        events = [{"commence_time": "2026-01-07T06:00:00Z"}]  # 01:00 ET
+        self.assertEqual(
+            alert_window_label("NBA", now, events=events), "lineup/news"
         )
 
     def test_plan_cycle_budget_keeps_window_sport_when_trimming(self):

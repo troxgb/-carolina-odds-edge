@@ -227,18 +227,21 @@ def weighted_cycles_remaining(now_utc: datetime) -> float:
 # sends, it just does not get a scan/credit boost.
 SPORT_PRIME_WINDOWS_ET: dict[str, list[tuple[float, float]]] = {
     # Windows are split at 14:00 ET so the alert tag can call the morning
-    # block "opener" and the afternoon/evening block "lineup/news".
-    "NBA": [(10.0, 14.0), (14.0, 19.5)],  # openers, then the 19:00-22:00 tips
-    "WNBA": [(10.0, 14.0), (14.0, 19.5)],
+    # block "opener" and the afternoon/evening block "lineup/news". The end
+    # time is the last typical kickoff minus the prestart guard, so late West
+    # Coast games stay inside their alert lead. When the slate is known,
+    # sport_alert_lead_window narrows this to the exact per-slate lead.
+    "NBA": [(10.0, 14.0), (14.0, 22.0)],  # openers, then the 19:00-22:00 tips
+    "WNBA": [(10.0, 14.0), (14.0, 22.0)],
     # Every block below starts at least 3h before that sport's typical
     # kickoffs, so the scan window covers the full per-bet alert lead
     # (EV_ALERT_LEAD_HOURS) with no gap. A missing block only costs scan
     # priority; it never blocks an alert.
-    "NHL": [(11.0, 13.0), (16.0, 19.5)],  # morning skate + warmups
-    "MLB": [(11.0, 14.0), (16.0, 18.5)],  # afternoon/evening lineups
+    "NHL": [(11.0, 13.0), (16.0, 22.0)],  # morning skate + warmups
+    "MLB": [(11.0, 14.0), (16.0, 21.0)],  # afternoon/evening lineups
     # NFL is day-specific (see SPORT_PRIME_WINDOWS_ET_BY_DOW below).
-    "NCAAF": [(8.0, 14.0), (14.0, 19.0)],  # noon and afternoon kickoffs
-    "NCAAB": [(9.0, 14.0), (14.0, 19.5)],  # noon-through-evening tips
+    "NCAAF": [(8.0, 14.0), (14.0, 19.5)],  # noon and afternoon kickoffs
+    "NCAAB": [(9.0, 14.0), (14.0, 21.5)],  # noon-through-evening tips
     "UFC": [(19.0, 22.0)],                 # fight-week/weigh-in movement
 }
 
@@ -251,11 +254,11 @@ SPORT_PRIME_WINDOWS_ET: dict[str, list[tuple[float, float]]] = {
 # priority on games that cannot alert.
 SPORT_PRIME_WINDOWS_ET_BY_DOW: dict[str, dict[int, list[tuple[float, float]]]] = {
     "NFL": {
-        0: [(17.0, 19.5)],   # Monday night
-        3: [(15.0, 19.5)],   # Thursday openers + night game
-        4: [(15.0, 19.5)],   # Friday (late-season Saturday games)
-        5: [(15.0, 19.5)],   # Saturday games (late season)
-        6: [(10.0, 16.5)],   # Sunday inactive lists + afternoon kickoffs
+        0: [(15.0, 19.75)],   # Monday night
+        3: [(15.0, 19.75)],   # Thursday openers + night game
+        4: [(15.0, 19.75)],   # Friday (late-season Saturday games)
+        5: [(15.0, 19.75)],   # Saturday games (late season)
+        6: [(10.0, 19.75)],   # Sunday inactive lists + afternoon and SNF
     },
 }
 
@@ -309,9 +312,58 @@ def _active_sport_window(
     return None
 
 
-def sport_window_priority(sport: str, now_utc: datetime) -> float:
-    """1.0 when the sport is inside a high-value alert window, else 0.0."""
-    return 1.0 if _active_sport_window(sport, now_utc) else 0.0
+def sport_alert_lead_window(
+    sport: str,
+    events: list[dict[str, Any]] | None,
+    now_utc: datetime,
+    lead_hours: float | None = None,
+) -> tuple[datetime, datetime] | None:
+    """UTC span that exactly covers this slate's per-bet alert windows.
+
+    The lower bound is the first upcoming kickoff minus the alert lead and the
+    upper bound is the last kickoff minus the prestart guard. Every game is
+    therefore inside its own alert window somewhere in this span, so the scan
+    window and the alert lead are one clock instead of two that can disagree.
+    Returns ``None`` when the slate is empty so callers can fall back to the
+    static clock blocks.
+    """
+    lead = EV_ALERT_LEAD_HOURS if lead_hours is None else lead_hours
+    horizon = now_utc + timedelta(hours=MAX_SCAN_LEAD_HOURS)
+    kickoffs = []
+    for event in events or []:
+        if event.get("completed"):
+            continue
+        commence = _parse_utc(
+            event.get("commence_time") or event.get("kickoff")
+        )
+        if commence is not None and now_utc <= commence <= horizon:
+            kickoffs.append(commence)
+    if not kickoffs:
+        return None
+    return (
+        min(kickoffs) - timedelta(hours=lead),
+        max(kickoffs) - timedelta(minutes=CONFIG.prestart_guard_minutes),
+    )
+
+
+def sport_window_priority(
+    sport: str,
+    now_utc: datetime,
+    events: list[dict[str, Any]] | None = None,
+) -> float:
+    """1.0 inside a high-value window, else 0.0.
+
+    The static clock block is the opener/lineup heuristic. When the slate is
+    known, the window is widened to the exact alert lead so the scan window
+    and the alert window cannot disagree.
+    """
+    if _active_sport_window(sport, now_utc) is not None:
+        return 1.0
+    if events is not None:
+        window = sport_alert_lead_window(sport, events, now_utc)
+        if window is not None and window[0] <= now_utc <= window[1]:
+            return 1.0
+    return 0.0
 
 
 def sport_proximity_priority(
@@ -339,7 +391,7 @@ def sport_scan_priority(
     """Combined scan priority: 0 normal, 1 window, 2 window + imminent game."""
     return min(
         2.0,
-        sport_window_priority(sport, now_utc)
+        sport_window_priority(sport, now_utc, events)
         + sport_proximity_priority(events, now_utc, lead_hours),
     )
 
@@ -348,20 +400,27 @@ def alert_window_label(
     sport: str,
     now_utc: datetime,
     kickoff_minutes: float | None = None,
+    events: list[dict[str, Any]] | None = None,
 ) -> str:
     """Human label for a high-value window, or '' outside one.
 
     A game inside the final 90 minutes is always tagged ``lineup/news`` even
-    outside the sport's clock window: that is when pre-tip scratches and
-    inactive lists land.
+    outside the sport's clock window. When the slate is known, the alert lead
+    itself counts as a window, so late West Coast tips and Sunday-night
+    kickoffs are tagged instead of being silently blank.
     """
+    if kickoff_minutes is not None and 0 <= kickoff_minutes <= 90:
+        return "lineup/news"
     active = _active_sport_window(sport, now_utc)
-    if active is None:
-        if kickoff_minutes is not None and 0 <= kickoff_minutes <= 90:
-            return "lineup/news"
-        return ""
-    start, _end = active
-    return "opener" if start < 14 else "lineup/news"
+    if active is not None:
+        start, _end = active
+        return "opener" if start < 14 else "lineup/news"
+    if events is not None:
+        window = sport_alert_lead_window(sport, events, now_utc)
+        if window is not None and window[0] <= now_utc <= window[1]:
+            et_hour = now_utc.astimezone(ET_ZONE).hour
+            return "opener" if et_hour < 14 else "lineup/news"
+    return ""
 
 
 def sport_has_event_in_window(
@@ -2744,7 +2803,10 @@ def run_worker(
         ev = float(opportunity.get("ev_pct", 0.0))
         kickoff_minutes = minutes_to_kickoff(opportunity, now_utc)
         opportunity["alert_window"] = alert_window_label(
-            opportunity.get("sport"), now_utc, kickoff_minutes
+            opportunity.get("sport"),
+            now_utc,
+            kickoff_minutes,
+            events_by_sport.get(opportunity.get("sport"), []) or [],
         )
 
         message = format_telegram_alert(opportunity)
