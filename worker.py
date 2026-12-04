@@ -136,11 +136,14 @@ def scan_lead_hours(sport: str) -> int:
 # Cron cadence model used ONLY to pace quota spend across the day (see
 # plan_cycle_budget). Keys are the America/New_York hour; values are cron runs
 # per hour. Keep this in sync with the VPS crontab. Current schedule:
-#   */30 1-11  |  */6 12-16  |  */3 17-21  |  */5 22,23,0
-# Total = 208 cycles/day (down from 269, ~23% fewer).
+#   */30 1-8  |  */15 9-11  |  */6 12-16  |  */3 17-21  |  */5 22,23,0
+# Total = 214 cycles/day. The 09:00-11:59 ET block was raised from 2/hr to
+# 4/hr because the +EV log shows NCAAB/NCAAF morning edges are dense there
+# while it was the least-polled part of the day.
 QUOTA_CRON_CYCLES_PER_ET_HOUR: dict[int, int] = {
     0: 12,
-    **{hour: 2 for hour in range(1, 12)},
+    **{hour: 2 for hour in range(1, 9)},
+    **{hour: 4 for hour in range(9, 12)},
     **{hour: 10 for hour in range(12, 17)},
     **{hour: 20 for hour in range(17, 22)},
     22: 12,
@@ -223,46 +226,60 @@ def weighted_cycles_remaining(now_utc: datetime) -> float:
 # credits. They never suppress a +EV alert: an edge outside a window still
 # sends, it just does not get a scan/credit boost.
 SPORT_PRIME_WINDOWS_ET: dict[str, list[tuple[float, float]]] = {
-    "NBA": [(10.0, 13.0), (17.0, 19.5)],  # morning openers + injury report/tip
-    "WNBA": [(10.0, 13.0), (17.0, 19.5)],
-    "NHL": [(11.0, 13.0), (18.0, 19.0)],  # morning skate + warmups
+    # Windows are split at 14:00 ET so the alert tag can call the morning
+    # block "opener" and the afternoon/evening block "lineup/news".
+    "NBA": [(10.0, 14.0), (14.0, 19.5)],  # openers, then the 19:00-22:00 tips
+    "WNBA": [(10.0, 14.0), (14.0, 19.5)],
+    # Every block below starts at least 3h before that sport's typical
+    # kickoffs, so the scan window covers the full per-bet alert lead
+    # (EV_ALERT_LEAD_HOURS) with no gap. A missing block only costs scan
+    # priority; it never blocks an alert.
+    "NHL": [(11.0, 13.0), (16.0, 19.5)],  # morning skate + warmups
     "MLB": [(11.0, 14.0), (16.0, 18.5)],  # afternoon/evening lineups
     # NFL is day-specific (see SPORT_PRIME_WINDOWS_ET_BY_DOW below).
-    "NCAAF": [(9.0, 12.0)],               # game-day morning availability
-    "NCAAB": [(9.0, 12.0)],
-    "UFC": [(19.0, 22.0)],                # fight-week/weigh-in movement
+    "NCAAF": [(8.0, 14.0), (14.0, 19.0)],  # noon and afternoon kickoffs
+    "NCAAB": [(9.0, 14.0), (14.0, 19.5)],  # noon-through-evening tips
+    "UFC": [(19.0, 22.0)],                 # fight-week/weigh-in movement
 }
 
 # Day-of-week overrides (Monday=0) where the generic window is wrong. NFL
-# props drop Thursday/Friday and inactive lists land Sunday late morning.
+# games are Thursday/Monday night, Sunday afternoon, and (late season)
+# Saturday. Each window opens 3h before the first kickoff of that slot so the
+# scan covers the whole per-bet alert lead, and inactive lists get the Sunday
+# morning block. Wednesday is intentionally absent: with the 24h scan window,
+# Sunday's lines are not in view yet and a Wednesday window would just burn
+# priority on games that cannot alert.
 SPORT_PRIME_WINDOWS_ET_BY_DOW: dict[str, dict[int, list[tuple[float, float]]]] = {
     "NFL": {
-        0: [(19.0, 21.0)],   # Monday night
-        3: [(15.0, 18.0)],   # Thursday openers
-        4: [(15.0, 18.0)],   # Friday openers
-        6: [(11.5, 12.5)],   # Sunday inactive lists
+        0: [(17.0, 19.5)],   # Monday night
+        3: [(15.0, 19.5)],   # Thursday openers + night game
+        4: [(15.0, 19.5)],   # Friday (late-season Saturday games)
+        5: [(15.0, 19.5)],   # Saturday games (late season)
+        6: [(10.0, 16.5)],   # Sunday inactive lists + afternoon kickoffs
     },
 }
 
-# Relative credit weight per ET hour for quota pacing. Derived from the union
-# of the windows above: lineups and injury reports get the most, the
-# mid-afternoon lull the least. The planner normalises by the weighted cycles
-# left, so only the ratios matter.
+# Relative credit weight per ET hour for quota pacing. Derived from the live
+# +EV log (avg live edges per scan, Nov 19 - Dec 4): NBA stays productive
+# through the 14:00-16:00 block, NCAAF peaks 14:00-15:00, and weekday NFL/
+# college news lands 07:00-09:00. The old "mid-afternoon lull" was an artifact
+# of the previous cron cadence, so 14:00-16:00 is no longer penalised. The
+# planner normalises by the weighted cycles left, so only the ratios matter.
 QUOTA_ACTIVITY_WEIGHT_BY_ET_HOUR: dict[int, float] = {
-    0: 0.8, 1: 0.8, 2: 0.8, 3: 0.8, 4: 0.8, 5: 0.8, 6: 0.8,
-    7: 0.9, 8: 1.0,
-    9: 1.2, 10: 1.5, 11: 1.6, 12: 1.6, 13: 1.3,
-    14: 0.9, 15: 0.9, 16: 1.0,
+    0: 0.8, 1: 0.8, 2: 0.8, 3: 0.8, 4: 0.8, 5: 0.8, 6: 0.9,
+    7: 1.1, 8: 1.3,
+    9: 1.2, 10: 1.5, 11: 1.6, 12: 1.6, 13: 1.4,
+    14: 1.2, 15: 1.2, 16: 1.3,
     17: 1.5, 18: 1.7, 19: 1.7, 20: 1.4, 21: 1.2,
     22: 1.0, 23: 0.9,
 }
 
 # Day-specific cron additions, kept in sync with the crontab. They only add
 # cycles on the day the window actually matters, so the daily average stays
-# near 208. The weekday afternoon ramp is already */6 12-16, which covers the
-# Thursday/Friday NFL prop openers without another line.
+# near 214. Sunday adds */5 11-12 (NFL inactive lists); the model is additive
+# because the extra line runs on top of */15 9-11 and */6 12-16.
 EXTRA_CRON_CYCLES_PER_ET_HOUR_BY_DOW: dict[int, dict[int, int]] = {
-    6: {11: 12, 12: 12},  # Sunday: */5 11-12 (NFL inactive lists)
+    6: {11: 8, 12: 10},  # Sunday: */5 11-12 (NFL inactive lists)
 }
 
 
@@ -2034,6 +2051,33 @@ def ev_alert_eligible(
     return in_ev_alert_window(opportunity, now_utc)
 
 
+def ev_slate_log_line(
+    slates: dict[datetime, EvAlertSlate],
+    opportunities: list[dict[str, Any]],
+    now_utc: datetime,
+) -> str:
+    """Stable one-line slate summary for the worker log.
+
+    Reports the betting day(s) in view and how many eligible edges are inside
+    their per-bet window. The old "active/inactive" wording flickered as the
+    earliest game started, which looked like alerts were being suppressed.
+    """
+    in_window = sum(
+        1
+        for opportunity in opportunities
+        if ev_alert_eligible(opportunity, slates, now_utc)
+    )
+    days = sorted(slate.day for slate in slates.values())
+    if days:
+        day_label = ", ".join(days)
+    else:
+        day_label = _betting_day_start(now_utc).date().isoformat()
+    return (
+        f"EV slate {day_label}: {in_window} of {len(opportunities)} eligible "
+        "+EV opportunities are inside their pre-kickoff alert window."
+    )
+
+
 def alert_band(now_utc: datetime) -> str:
     """ET clock bucket for the ledger. Diagnostic only; it no longer gates."""
     local = now_utc.astimezone(ET_ZONE)
@@ -2683,30 +2727,7 @@ def run_worker(
     # betting day's open/close reflects its actual first and last games. The
     # candidates are merged in as a fallback in case a quote was filtered.
     ev_slates = build_ev_alert_slates([*quotes, *valid_opportunities])
-    active_slates = [
-        slate
-        for slate in ev_slates.values()
-        if slate.open_at <= now_utc <= slate.close_at
-    ]
-    if active_slates:
-        active_slate = min(active_slates, key=lambda slate: slate.close_at)
-        print(
-            "EV slate active: "
-            f"{active_slate.day} "
-            f"(open {active_slate.open_at.astimezone(ET_ZONE):%H:%M} ET, "
-            f"close {active_slate.close_at.astimezone(ET_ZONE):%H:%M} ET)."
-        )
-    else:
-        print("EV slate: no active slate this cycle.")
-    in_window = sum(
-        1
-        for opportunity in valid_opportunities
-        if ev_alert_eligible(opportunity, ev_slates, now_utc)
-    )
-    print(
-        f"{in_window} of {len(valid_opportunities)} eligible +EV opportunities "
-        "are inside the slate window."
-    )
+    print(ev_slate_log_line(ev_slates, valid_opportunities, now_utc))
 
     ev_alerts_sent = 0
     for opportunity in select_ev_alerts(

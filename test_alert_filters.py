@@ -192,6 +192,16 @@ class EvSelectionTests(unittest.TestCase):
         ]
         self.assertEqual(worker.select_ev_alerts(candidates, {}, NOW), [])
 
+    def test_sport_clock_window_never_suppresses_an_ev_alert(self):
+        # Sport scan windows only rank quota spend. 03:00 ET Sunday is outside
+        # every NFL window, but a live +EV bet 2h from kickoff must still send.
+        now = utc(2026, 11, 22, 8, 0)  # Sunday 03:00 ET
+        opp = ev_opp(
+            "DraftKings", 6.0, kickoff=(now + timedelta(hours=2)).isoformat()
+        )
+        opp["sport"] = "NFL"
+        self.assertEqual(len(worker.select_ev_alerts([opp], {}, now)), 1)
+
     def test_one_book_per_bet_keeps_the_best_price(self):
         candidates = [ev_opp("DraftKings", 4.0), ev_opp("FanDuel", 6.5)]
         chosen = worker.select_ev_alerts(candidates, {}, NOW)

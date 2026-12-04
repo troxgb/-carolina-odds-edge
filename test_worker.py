@@ -28,6 +28,7 @@ from worker import (
     check_and_welcome_new_members,
     clean_expired_history,
     cycles_remaining_before_reset,
+    ev_slate_log_line,
     fetch_odds_with_fallback,
     format_kelly_units,
     format_telegram_alert,
@@ -1047,15 +1048,33 @@ class WorkerTests(unittest.TestCase):
 
     def test_cycles_remaining_before_reset_counts_the_full_day(self):
         # 00:00 UTC is 19:00 ET on Monday 2026-01-05, so the quota day spans
-        # Monday evening and Tuesday with no day-specific extras: 208 cycles.
+        # Monday evening and Tuesday with no day-specific extras: 214 cycles.
         now = datetime(2026, 1, 6, 0, 0, tzinfo=timezone.utc)
-        self.assertEqual(cycles_remaining_before_reset(now), 208)
+        self.assertEqual(cycles_remaining_before_reset(now), 214)
 
     def test_cycles_remaining_includes_day_specific_cron_additions(self):
         # 2026-01-11 00:00 UTC is Saturday 19:00 ET; the next quota day
-        # includes Sunday's */5 11-12 inactive-list runs (+24 cycles).
+        # includes Sunday's */5 11-12 inactive-list runs (+18 cycles).
         now = datetime(2026, 1, 11, 0, 0, tzinfo=timezone.utc)
         self.assertEqual(cycles_remaining_before_reset(now), 232)
+
+    def test_ev_slate_log_line_reports_a_stable_betting_day(self):
+        # The old "no active slate" line flickered as the earliest game
+        # started. The replacement names the betting day and the count inside
+        # the per-bet window, so a quiet cycle is not read as suppression.
+        slates = build_ev_alert_slates(
+            [
+                {"event_id": "g1", "kickoff": "2026-11-20T00:00:00+00:00"},
+                {"event_id": "g2", "kickoff": "2026-11-20T03:00:00+00:00"},
+            ]
+        )
+        evening = datetime(2026, 11, 19, 22, 0, tzinfo=timezone.utc)  # 17:00 ET
+        late = datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc)  # 20:00 ET
+        line = ev_slate_log_line(slates, [], evening)
+        self.assertIn("EV slate 2026-11-19", line)
+        self.assertIn("0 of 0", line)
+        # Same betting day even after the earliest game has tipped.
+        self.assertIn("EV slate 2026-11-19", ev_slate_log_line(slates, [], late))
 
     def test_plan_cycle_budget_paces_spend_instead_of_burning_it_all(self):
         # 01:00 ET with 40 credits left: 40 / ~174 cycles is well under one
@@ -1071,8 +1090,10 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(plan["sports"], ["NBA"])
 
     def test_sport_window_priority_matches_et_windows(self):
-        # Tuesday 2026-01-06: 10:00 ET is the NBA morning-opener window,
-        # 15:00 ET is the lull, 17:15 ET is the injury-report window.
+        # Tuesday 2026-01-06: 10:00 ET is the NBA opener window, 15:00 ET is
+        # still inside the afternoon block (the live +EV log shows no real
+        # lull there), and 17:15 ET is the injury-report window. 08:00 ET is
+        # before the first window.
         self.assertEqual(
             sport_window_priority(
                 "NBA", datetime(2026, 1, 6, 15, 0, tzinfo=timezone.utc)
@@ -1082,6 +1103,12 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(
             sport_window_priority(
                 "NBA", datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc)
+            ),
+            1.0,
+        )
+        self.assertEqual(
+            sport_window_priority(
+                "NBA", datetime(2026, 1, 6, 13, 0, tzinfo=timezone.utc)
             ),
             0.0,
         )
@@ -1116,11 +1143,20 @@ class WorkerTests(unittest.TestCase):
         )
 
     def test_sport_scan_priority_adds_imminent_game(self):
-        now = datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc)  # 15:00 ET
-        soon = [{"commence_time": "2026-01-06T21:30:00Z"}]
-        later = [{"commence_time": "2026-01-07T02:00:00Z"}]
+        # 08:00 ET is outside every NBA clock window, so priority here comes
+        # purely from the game starting inside the 3h alert lead.
+        now = datetime(2026, 1, 6, 13, 0, tzinfo=timezone.utc)  # 08:00 ET
+        soon = [{"commence_time": "2026-01-06T14:30:00Z"}]
+        later = [{"commence_time": "2026-01-06T23:00:00Z"}]
         self.assertEqual(sport_scan_priority("NBA", soon, now, 3.0), 1.0)
         self.assertEqual(sport_scan_priority("NBA", later, now, 3.0), 0.0)
+
+    def test_sport_scan_priority_stacks_window_and_imminent_game(self):
+        # 10:00 ET is the NBA opener window and a 12:00 ET tip is inside the
+        # 3h lead, so the two signals stack to the 2.0 cap.
+        now = datetime(2026, 1, 6, 15, 0, tzinfo=timezone.utc)  # 10:00 ET
+        soon = [{"commence_time": "2026-01-06T17:00:00Z"}]  # 12:00 ET
+        self.assertEqual(sport_scan_priority("NBA", soon, now, 3.0), 2.0)
 
     def test_alert_window_label_distinguishes_openers_from_lineups(self):
         self.assertEqual(
@@ -1137,7 +1173,7 @@ class WorkerTests(unittest.TestCase):
         )
         self.assertEqual(
             alert_window_label(
-                "NBA", datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc)
+                "NBA", datetime(2026, 1, 6, 13, 0, tzinfo=timezone.utc)
             ),
             "",
         )
@@ -1146,7 +1182,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(
             alert_window_label(
                 "NBA",
-                datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc),
+                datetime(2026, 1, 6, 13, 0, tzinfo=timezone.utc),
                 kickoff_minutes=45,
             ),
             "lineup/news",
@@ -1154,7 +1190,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(
             alert_window_label(
                 "NBA",
-                datetime(2026, 1, 6, 20, 0, tzinfo=timezone.utc),
+                datetime(2026, 1, 6, 13, 0, tzinfo=timezone.utc),
                 kickoff_minutes=180,
             ),
             "",

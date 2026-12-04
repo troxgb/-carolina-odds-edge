@@ -57,20 +57,26 @@ previous cached scan is used as a fallback rather than fetching an empty slate.
 Prop edges cluster around the first soft-book opener and the moment lineups or
 injury reports land: sharp books reprice in seconds while retail books lag
 30-120s. `SPORT_PRIME_WINDOWS_ET` in `worker.py` encodes the high-value ET
-windows per sport (NBA 10:00-13:00 and 17:00-19:30, NHL 11:00-13:00 and
-18:00-19:00, NFL Thursday/Friday afternoons plus the Sunday 11:30 inactive
-list, college game-day mornings, and so on), with day-of-week overrides for
-the NFL. `SPORT_PRIME_WINDOWS_ET_BY_DOW` handles the day-specific cases.
+windows per sport (NBA 10:00-19:30 split into opener/lineup blocks, NHL
+11:00-13:00 and 16:00-19:30, NFL Thursday/Friday/Saturday/Monday pre-kickoff
+plus the Sunday 10:00-16:30 inactive-list and afternoon block, and college
+mid-morning through evening). `SPORT_PRIME_WINDOWS_ET_BY_DOW` handles the
+day-specific NFL cases. Each window opens at least three hours before that
+sport's typical kickoffs, so it covers the whole per-bet alert lead with no
+gap.
 
 The windows do two things:
 
 - **Scan priority.** When the quota planner can only afford some of the active
   sports, it sorts by `sport_scan_priority` (in a prime window, or a game
   inside the 3h alert lead) so the credits go to the sport that is moving.
+  The game-proximity term alone covers the full alert lead, so a sport is
+  still prioritised before kickoff even when the clock is outside its block.
 - **Activity-weighted pacing.** `QUOTA_ACTIVITY_WEIGHT_BY_ET_HOUR` gives the
-  lineup/injury hours a larger share of the daily credit budget and the
-  mid-afternoon lull a smaller one. The weights are normalised by the cycles
-  left, so the day still sums to the same 1,900 usable credits.
+  lineup/injury hours a larger share of the daily credit budget and trims the
+  overnight hours. The weights are normalised by the cycles left, so the day
+  still sums to the same 1,900 usable credits. The old 14:00-16:00 "lull" was
+  removed after the +EV log showed NBA/NCAAF edges stay dense there.
 
 Windows never suppress an alert: a qualifying +EV edge outside a window still
 sends. Alerts that land inside one carry a `🕒 Window: opener` or
@@ -81,10 +87,11 @@ props+fees `/odds` call costs ~1.5, so the hard ceiling is ~1,330 sport-calls
 per day. With 3-4 active sports that is a ~3-5 minute average cadence, not the
 10-15 second polling suggested for news windows: 10-second polling for 2.5
 hours alone would be 900 cycles, or ~5,400 sport-calls at 6 sports. The cron
-therefore ramps to every 6 minutes through the afternoon and every 3 minutes
-during the 17:00-22:00 ET peak, and adds `*/5 11-12` on Sundays for the NFL
-inactive-list window, rather than polling every few seconds all day. The
-`*/6 12-16` ramp already covers the Thursday/Friday NFL prop openers.
+therefore runs every 15 minutes through the 09:00-11:59 ET college-morning
+block (the +EV log shows NCAAB/NCAAF edges are dense there and it used to be
+the least-polled part of the day), every 6 minutes through the afternoon,
+every 3 minutes during the 17:00-22:00 ET peak, and adds `*/5 11-12` on
+Sundays for the NFL inactive-list window.
 
 ### Liquidity and executable odds
 
@@ -212,7 +219,8 @@ outside version control on a schedule:
 # UTC (five hours early in winter):
 #   sudo timedatectl set-timezone America/New_York
 TZ=America/New_York
-*/30 1-11 * * *  cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
+*/30 1-8  * * *  cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
+*/15 9-11 * * *  cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
 */5  11-12 * * 0 cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
 */6  12-16 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
 */3  17-21 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/carolina-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
