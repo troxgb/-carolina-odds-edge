@@ -132,10 +132,17 @@ class ScannerConfig:
     # 50 short leaves room for retries and out-of-band calls (MCP, dashboard)
     # without a 429 landing in the middle of the evening slate.
     quota_daily_budget_per_key: int = 950
-    # Total requests held back for the 17:00-22:30 ET prime block. The gate
-    # only applies this during the 12:00-17:00 ET ramp, so midday scanning
-    # cannot spend quota that prime-hours line movement needs.
-    quota_prime_reserve_requests: int = 150
+    # Absolute account-wide ceiling across every key (2 x 1,000 free tier).
+    # The planner budgets in credits and refuses to plan past this number.
+    quota_daily_total_budget: int = 2000
+    # Effective PropLine credits consumed by one /odds sport call. Production
+    # headers showed ~1.5 (player props + includeFees), not the 1.0 the old
+    # planner assumed; budget in credits so the sport list is trimmed first.
+    quota_credits_per_odds_call: float = 1.5
+    # Credits held back for the 17:00-24:00 ET prime block. The gate applies
+    # this during the 12:00-17:00 ET ramp, so midday scanning cannot spend the
+    # evening's line-movement budget.
+    quota_prime_reserve_requests: int = 600
 
     # --- Player prop +EV (multi-book consensus) -----------------------------
     # Props get their own +EV path because no single book prices every player.

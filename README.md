@@ -44,15 +44,13 @@ being attempted.
 
 ### Scan timing
 
-A sport is fetched only when it has a live event or a kickoff inside its own
-scan window. `SPORT_LOOKAHEAD_DAYS = 7` in `worker.py` is the global cap;
-`SPORT_SCAN_LEAD_HOURS` narrows it per sport (NBA/NCAAB/NHL/WNBA 48h,
-NFL/NCAAF 96h, UFC 7 days). This is a quota optimization: early lines on the
-daily team sports are thin and rarely move before the final couple of days,
-while UFC prices move throughout fight week. The windows are starting points
-and can be retuned in one place without touching the scan loop. Sports outside
-their window are logged and skipped; when no sport qualifies, the previous
-cached scan is used as a fallback rather than fetching an empty slate.
+A sport is fetched only when it has a live event or a kickoff inside the next
+24 hours (`MAX_SCAN_LEAD_HOURS = 24` in `worker.py`; `SPORT_SCAN_LEAD_HOURS`
+can narrow a sport further). Alerts are already gated to 3h before kickoff, so
+polling a sport whose next game is days away spends `/odds` credits on lines
+that cannot produce an alert. This is a quota optimization: a sport with no
+game today or overnight is logged and skipped. When no sport qualifies, the
+previous cached scan is used as a fallback rather than fetching an empty slate.
 
 ### Liquidity and executable odds
 
@@ -141,18 +139,24 @@ The passphrase grants access to the shared app and shared bet database; it does
 not create separate private accounts for each friend. Rotate the passphrase if
 you need to revoke access.
 
-The free tier allows 1,000 requests per day per key. A scan uses at most one
-request per selected sport (seven if all supported sports are selected).
-Re-scan only when you want a refreshed snapshot; responses are not polled in
-the background.
+The free tier allows 1,000 requests per day per key, so the two-key account
+caps at 2,000/day. A `/odds` scan costs more than one credit once player props
+and `includeFees=true` are requested (production headers show ~1.5 credits per
+sport call), and `quota_credits_per_odds_call` budgets for that. Re-scan only
+when you want a refreshed snapshot; responses are not polled in the background.
 
 The worker rotates the two keys by UTC half-day: `PROPLINE_API_KEY_1` is primary
 from 00:00-11:59 UTC and `PROPLINE_API_KEY_2` from 12:00-23:59 UTC. It records
 `X-Daily-Remaining`, `X-Daily-Used`, and `X-Daily-Reset` per key (only a
-non-reversible key fingerprint is stored) in `quota_state.json`, and it fails
-over to the other key when the active key reports fewer than 15 requests left
-or returns HTTP 429. Off-season sports with no upcoming/live events in the last
-cached scan are skipped so they do not consume a credit.
+non-reversible key fingerprint is stored) in `quota_state.json`. Before any
+request it plans the cycle in *credits*: the remaining count is capped at the
+2,000/day account budget, `quota_prime_reserve_requests` (600) is held back
+during the 12:00-17:00 ET ramp, and what is left is spread over the cron cycles
+until the 00:00 UTC reset. The planner then trims the sport list so the two
+keys last the whole day instead of being exhausted by ~20:00 UTC. A key is only
+skipped once it reports zero; a 429 whose `Retry-After` runs to the reset is
+persisted as zero. Off-season sports with no game in the next 24 hours are
+skipped so they do not consume a credit.
 
 ## Cron worker
 
@@ -164,7 +168,12 @@ using SQLite transactions. It does not commit or push to Git, so it can run
 outside version control on a schedule:
 
 ```cron
-*/10 * * * * cd /opt/nc-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 /opt/nc-odds-edge/.venv/bin/python -u worker.py >> worker.log 2>&1
+# Times are America/New_York. Keep in sync with QUOTA_CRON_CYCLES_PER_ET_HOUR
+# in worker.py, which uses this cadence to pace daily quota spend.
+*/5  0,23 * * *  cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 .venv/bin/python -u worker.py >> worker.log 2>&1
+*/30 1-11 * * *  cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 .venv/bin/python -u worker.py >> worker.log 2>&1
+*/6  12-16 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 .venv/bin/python -u worker.py >> worker.log 2>&1
+*/3  18-21 * * * cd /opt/carolina-odds-edge && /usr/bin/flock -n /tmp/odds_worker.lock timeout 300 .venv/bin/python -u worker.py >> worker.log 2>&1
 ```
 
 Use `flock` and `python -u` together: `flock` keeps two scans from running at

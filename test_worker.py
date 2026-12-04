@@ -27,12 +27,14 @@ from worker import (
     build_ev_alert_slates,
     check_and_welcome_new_members,
     clean_expired_history,
+    cycles_remaining_before_reset,
     fetch_odds_with_fallback,
     format_kelly_units,
     format_telegram_alert,
     format_telegram_arbitrage_alert,
     format_welcome_guide,
     _ev_rank,
+    _max_retry_after_seconds,
     get_api_keys,
     in_ev_odds_range,
     is_game_started,
@@ -455,22 +457,27 @@ class WorkerTests(unittest.TestCase):
 
     def test_sport_scan_lead_windows(self):
         now = datetime(2026, 11, 23, 18, 0, tzinfo=timezone.utc)
-        self.assertEqual(scan_lead_hours("NBA"), 48)
-        self.assertEqual(scan_lead_hours("NFL"), 96)
-        self.assertEqual(scan_lead_hours("UFC"), 168)
+        self.assertEqual(scan_lead_hours("NBA"), 24)
+        self.assertEqual(scan_lead_hours("NFL"), 24)
+        self.assertEqual(scan_lead_hours("UFC"), 24)
         self.assertTrue(
+            sport_has_event_in_window(
+                "NBA", [{"commence_time": "2026-11-24T12:00:00Z"}], now
+            )
+        )
+        self.assertFalse(
             sport_has_event_in_window(
                 "NBA", [{"commence_time": "2026-11-25T00:00:00Z"}], now
             )
         )
         self.assertFalse(
             sport_has_event_in_window(
-                "NBA", [{"commence_time": "2026-11-26T00:00:00Z"}], now
+                "UFC", [{"commence_time": "2026-11-28T00:00:00Z"}], now
             )
         )
         self.assertTrue(
             sport_has_event_in_window(
-                "UFC", [{"commence_time": "2026-11-28T00:00:00Z"}], now
+                "UFC", [{"commence_time": "2026-11-24T12:00:00Z"}], now
             )
         )
         self.assertTrue(sport_has_event_in_window("NBA", [{"live": True}], now))
@@ -982,7 +989,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(plan["sports"], [])
         self.assertIn("exhausted", plan["reason"])
 
-    def test_plan_cycle_budget_trims_sports_to_fit_remaining_requests(self):
+    def test_plan_cycle_budget_trims_sports_to_fit_remaining_credits(self):
         now = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)  # 01:00 ET
         sports = ["NBA", "NHL", "NFL", "NCAAF", "NCAAB", "UFC"]
         with patch("worker.remaining_quota_for_key", return_value=2), patch(
@@ -990,36 +997,68 @@ class WorkerTests(unittest.TestCase):
         ):
             plan = plan_cycle_budget(["key_1"], sports, now, None)
         self.assertFalse(plan["skipped"])
-        self.assertEqual(plan["sports"], ["NBA", "NHL"])
+        # 2 credits / 1.5 per call = 1 sport.
+        self.assertEqual(plan["sports"], ["NBA"])
         self.assertEqual(plan["reserve"], 0)
 
-    def test_plan_cycle_budget_holds_requests_for_prime_ramp(self):
+    def test_plan_cycle_budget_holds_credits_for_prime_ramp(self):
         # 13:00 ET on 2026-01-01 is 18:00 UTC (EST), inside the 12:00-17:00 ET
         # ramp where prime-hours quota is held back.
         now = datetime(2026, 1, 1, 18, 0, tzinfo=timezone.utc)
         sports = ["NBA", "NHL", "NFL", "NCAAF", "NCAAB", "UFC"]
-        with patch("worker.remaining_quota_for_key", return_value=155), patch(
+        with patch("worker.remaining_quota_for_key", return_value=604), patch(
             "worker._load_cached_json", return_value={}
         ):
             plan = plan_cycle_budget(["key_1"], sports, now, None)
         self.assertFalse(plan["skipped"])
         self.assertEqual(plan["reserve"], CONFIG.quota_prime_reserve_requests)
-        # 155 remaining - 150 reserve = 5 odds requests, so one sport is cut.
-        self.assertEqual(len(plan["sports"]), 5)
+        # 604 - 600 reserve = 4 credits. Two calls technically fit, but pacing
+        # across the 60 cycles left before the 00:00 UTC reset allows one.
+        self.assertEqual(len(plan["sports"]), 1)
 
-    def test_plan_cycle_budget_drops_aux_refreshes_before_sports(self):
+    def test_plan_cycle_budget_keeps_free_aux_refreshes(self):
         now = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)
         sports = ["NBA", "NHL", "NFL"]
-        # Nothing is cached, so scores and injuries would both be due; when the
-        # budget is thin the gate must sacrifice those before the odds scans.
+        # Injuries and scores are free-tier, so a thin odds budget must not
+        # disable them; only the /odds sport list is trimmed.
         with patch("worker.remaining_quota_for_key", return_value=2), patch(
             "worker._load_cached_json", return_value=None
         ):
             plan = plan_cycle_budget(["key_1"], sports, now, None)
         self.assertFalse(plan["skipped"])
-        self.assertFalse(plan["allow_injuries"])
-        self.assertFalse(plan["allow_scores"])
-        self.assertEqual(plan["sports"], ["NBA", "NHL"])
+        self.assertTrue(plan["allow_injuries"])
+        self.assertTrue(plan["allow_scores"])
+        self.assertEqual(plan["sports"], ["NBA"])
+
+    def test_plan_cycle_budget_never_exceeds_total_daily_budget(self):
+        now = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)
+        sports = ["NBA", "NHL", "NFL", "NCAAF", "NCAAB", "UFC"]
+        with patch("worker.remaining_quota_for_key", return_value=1000), patch(
+            "worker._load_cached_json", return_value={}
+        ):
+            plan = plan_cycle_budget(["key_1", "key_2"], sports, now, None)
+        # 2 keys x 950 soft budget = 1,900 usable, under the 2,000 account cap.
+        self.assertEqual(plan["available"], 1900)
+        self.assertLessEqual(plan["available"], CONFIG.quota_daily_total_budget)
+
+    def test_cycles_remaining_before_reset_counts_the_full_day(self):
+        # 00:00 UTC is 19:00 ET; the cron model totals 176 cycles over the
+        # next 24 hours.
+        now = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(cycles_remaining_before_reset(now), 176)
+
+    def test_plan_cycle_budget_paces_spend_instead_of_burning_it_all(self):
+        # 01:00 ET with 40 credits left: 40 / ~174 cycles is well under one
+        # 1.5-credit call, so the planner must scan a single sport per cycle
+        # rather than spending 40 credits in 27 cycles before the evening.
+        now = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)
+        sports = ["NBA", "NHL", "NFL", "NCAAF", "NCAAB", "UFC"]
+        with patch("worker.remaining_quota_for_key", return_value=40), patch(
+            "worker._load_cached_json", return_value={}
+        ):
+            plan = plan_cycle_budget(["key_1"], sports, now, None)
+        self.assertFalse(plan["skipped"])
+        self.assertEqual(plan["sports"], ["NBA"])
 
     def test_fetch_odds_with_fallback_success_on_first_key(self):
         with patch("worker.run_api") as mock_run_api:
@@ -1054,6 +1093,45 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(used_key, "key_2")
             self.assertEqual(mock_run_api.call_count, 2)
             self.assertEqual(len(res["quotes"]), 1)
+
+    def test_fetch_odds_with_fallback_uses_key_with_a_few_credits_left(self):
+        # The planner trimmed the sport list; a key with 14 left must still be
+        # used instead of being benched and forcing a 429 on an empty backup.
+        with patch("worker.remaining_quota_for_key", return_value=14), patch(
+            "worker.run_api"
+        ) as mock_run_api:
+            mock_run_api.return_value = {
+                "quotes": [{"odds_decimal": 2.0}],
+                "errors": [],
+                "warnings": [],
+                "quota": {"X-Daily-Remaining": "12"},
+            }
+            res, used_key = fetch_odds_with_fallback(["NBA"], ["key_1", "key_2"])
+        self.assertEqual(used_key, "key_1")
+        self.assertEqual(mock_run_api.call_count, 1)
+        self.assertEqual(len(res["quotes"]), 1)
+
+    def test_fetch_odds_with_fallback_skips_empty_key_without_calling(self):
+        with patch("worker.remaining_quota_for_key", return_value=0), patch(
+            "worker.run_api"
+        ) as mock_run_api:
+            res, _used_key = fetch_odds_with_fallback(["NBA"], ["key_1"])
+        self.assertEqual(mock_run_api.call_count, 0)
+        self.assertIn("exhausted", res["errors"][0].lower())
+
+    def test_max_retry_after_seconds_reads_the_largest_value(self):
+        self.assertEqual(
+            _max_retry_after_seconds(
+                [
+                    "NBA: PropLine rate or daily quota limit reached (HTTP 429). "
+                    "Retry after 5596 seconds. No automatic retry was made.",
+                    "NHL: PropLine rate or daily quota limit reached (HTTP 429). "
+                    "Retry after 60 seconds. No automatic retry was made.",
+                ]
+            ),
+            5596,
+        )
+        self.assertEqual(_max_retry_after_seconds(["no header"]), 0)
 
     def test_default_ev_floor_is_3_5_percent_with_no_upper_cap(self):
         self.assertEqual(DEFAULT_MIN_EV_THRESHOLD, 3.5)

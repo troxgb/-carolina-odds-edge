@@ -21,6 +21,7 @@ import html
 import json
 import math
 import os
+import re
 import socket
 import sys
 import time
@@ -110,25 +111,72 @@ AUTO_INCLUDE_SPORTS = {
 # How far ahead a sport needs an event to be considered "in season".
 SPORT_LOOKAHEAD_DAYS = 7
 
-# Per-sport lead time for *scanning*, capped by SPORT_LOOKAHEAD_DAYS. Early
-# summer lines on the big team sports are thin and rarely move until closer to
-# the game; UFC is the opposite, with the heaviest movement during fight week.
-# These are starting points that can be tuned without touching the scan loop.
+# Never scan a sport that has no game inside this window. Alerts are already
+# gated to 3h before kickoff, so polling a sport whose next game is 2-7 days
+# away spends /odds credits on lines that cannot produce an alert. 24h keeps
+# the same-day slate plus the overnight West Coast games in view.
+MAX_SCAN_LEAD_HOURS = 24
+
+# Per-sport lead time for *scanning*, capped by MAX_SCAN_LEAD_HOURS. Kept as a
+# dict so a sport can be narrowed further later without touching the scan loop.
 SPORT_SCAN_LEAD_HOURS = {
-    "NBA": 48,
-    "NCAAB": 48,
-    "NHL": 48,
-    "WNBA": 48,
-    "NFL": 96,
-    "NCAAF": 96,
-    "UFC": 24 * 7,
+    "NBA": 24,
+    "NCAAB": 24,
+    "NHL": 24,
+    "WNBA": 24,
+    "NFL": 24,
+    "NCAAF": 24,
+    "UFC": 24,
 }
 
 
 def scan_lead_hours(sport: str) -> int:
-    """Lead time in hours for a sport, never exceeding the global 7-day cap."""
-    lead = SPORT_SCAN_LEAD_HOURS.get(str(sport).upper(), SPORT_LOOKAHEAD_DAYS * 24)
-    return min(lead, SPORT_LOOKAHEAD_DAYS * 24)
+    """Lead time in hours for a sport, never exceeding the 24h scan window."""
+    lead = SPORT_SCAN_LEAD_HOURS.get(str(sport).upper(), MAX_SCAN_LEAD_HOURS)
+    return min(lead, MAX_SCAN_LEAD_HOURS)
+
+
+# Cron cadence model used ONLY to pace quota spend across the day (see
+# plan_cycle_budget). Keys are the America/New_York hour; values are cron runs
+# per hour. Keep this in sync with the VPS crontab. Current schedule:
+#   */5 0,23  |  */30 1-11  |  */6 12-16  |  */3 18-21
+# (hours 17 and 22 intentionally have no runs). Total = 176 cycles/day.
+QUOTA_CRON_CYCLES_PER_ET_HOUR: dict[int, int] = {
+    0: 12,
+    **{hour: 2 for hour in range(1, 12)},
+    **{hour: 10 for hour in range(12, 17)},
+    **{hour: 20 for hour in range(18, 22)},
+    23: 12,
+}
+
+
+def cycles_remaining_before_reset(now_utc: datetime) -> int:
+    """Estimated cron cycles left before the next 00:00 UTC quota reset.
+
+    Used to spread the remaining credits evenly over the rest of the quota
+    day instead of spending them all before the evening slate. The count is
+    approximate (partial hours are pro-rated) and only ever used to *reduce*
+    the per-cycle sport count, never to raise it above the hard remaining
+    credits.
+    """
+    now_utc = now_utc.astimezone(timezone.utc)
+    reset = (
+        now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+        + timedelta(days=1)
+    )
+    total = 0.0
+    cursor = now_utc
+    while cursor < reset:
+        next_hour = cursor.replace(
+            minute=0, second=0, microsecond=0
+        ) + timedelta(hours=1)
+        if next_hour > reset:
+            next_hour = reset
+        et_hour = cursor.astimezone(ET_ZONE).hour
+        fraction = (next_hour - cursor).total_seconds() / 3600.0
+        total += QUOTA_CRON_CYCLES_PER_ET_HOUR.get(et_hour, 0) * fraction
+        cursor = next_hour
+    return max(1, int(round(total)))
 
 
 def sport_has_event_in_window(
@@ -412,13 +460,21 @@ def plan_cycle_budget(
         }
 
     per_key_budget = max(1, int(config.quota_daily_budget_per_key))
-    available = 0
+    total_budget = max(1, int(config.quota_daily_total_budget))
+    cost_per_call = max(1.0, float(config.quota_credits_per_odds_call))
+
+    # Work in quota credits, not HTTP calls: PropLine bills each /odds scan at
+    # more than one credit once player props + fees are requested (observed
+    # ~1.5). Unknown counts mean "fresh key", capped by the per-key budget so
+    # out-of-band callers (MCP, dashboard) keep their headroom.
+    usable_credits = 0
     for key in keys:
         remaining = remaining_quota_for_key(key, quota_state_file, now_utc)
         if remaining is None:
-            available += per_key_budget
+            usable_credits += per_key_budget
         else:
-            available += max(0, min(int(remaining), per_key_budget))
+            usable_credits += max(0, min(int(remaining), per_key_budget))
+    available = min(total_budget, usable_credits)
 
     et_now = now_utc.astimezone(ET_ZONE)
     reserve = (
@@ -428,6 +484,9 @@ def plan_cycle_budget(
     )
     available = max(0, available - reserve)
 
+    # Injuries, scores, events and freshness are free-tier / uncounted, so
+    # they do not consume the /odds credit budget. Keep them on their cache
+    # timers and never sacrifice them to "make room" for odds.
     scores_due = (
         _load_cached_json(GAME_RESULTS_CACHE_FILE, GAME_RESULTS_CACHE_TTL_SECONDS)
         is None
@@ -439,38 +498,41 @@ def plan_cycle_budget(
     ]
     allow_injuries = bool(injuries_due)
     allow_scores = scores_due
-    aux_cost = (len(AUTO_INCLUDE_SPORTS) if allow_scores else 0) + (
-        len(injuries_due) if allow_injuries else 0
-    )
 
-    if available < 1:
+    if available < cost_per_call:
         return {
             "skipped": True,
             "reason": "daily request budget exhausted",
             "sports": [],
-            "allow_injuries": False,
-            "allow_scores": False,
-            "available": available,
+            "allow_injuries": allow_injuries,
+            "allow_scores": allow_scores,
+            "available": int(available),
             "reserve": reserve,
         }
 
-    odds_room = available - aux_cost
-    if odds_room < 1 and aux_cost:
-        # Sports carry the alert value; drop the optional refreshes first.
-        allow_injuries = False
-        allow_scores = False
-        aux_cost = 0
-        odds_room = available
+    # Pace the spend: divide what is left by the cycles left before the 00:00
+    # UTC reset. Without this the planner happily scans every sport every cycle
+    # and exhausts both keys by ~20:00 UTC. ``max_sports`` is the hard ceiling
+    # from remaining credits; ``paced_sports`` is the even daily pace. Always
+    # allow one sport per cycle when a full call is affordable so tail credits
+    # are not stranded at the reset, but never exceed the pace otherwise.
+    cycles_left = cycles_remaining_before_reset(now_utc)
+    affordable_sports = int(available // cost_per_call)
+    paced_sports = int((available / cycles_left) // cost_per_call)
+    max_sports = min(affordable_sports, max(paced_sports, 1))
 
-    allowed_sports = scan_sports[: max(0, min(len(scan_sports), int(odds_room)))]
+    allowed_sports = scan_sports[: max(0, min(len(scan_sports), max_sports))]
     if not allowed_sports:
         return {
             "skipped": True,
-            "reason": f"needs {max(aux_cost, 1)} requests, only {available} available",
+            "reason": (
+                f"needs {cost_per_call:g} credits per sport, only "
+                f"{int(available)} available"
+            ),
             "sports": [],
-            "allow_injuries": False,
-            "allow_scores": False,
-            "available": available,
+            "allow_injuries": allow_injuries,
+            "allow_scores": allow_scores,
+            "available": int(available),
             "reserve": reserve,
         }
 
@@ -480,7 +542,7 @@ def plan_cycle_budget(
         "sports": allowed_sports,
         "allow_injuries": allow_injuries,
         "allow_scores": allow_scores,
-        "available": available,
+        "available": int(available),
         "reserve": reserve,
     }
 
@@ -1362,6 +1424,22 @@ def refresh_game_results(api_key: str) -> int:
 # Prompt/fetch helpers
 # ---------------------------------------------------------------------------
 
+_RETRY_AFTER_RE = re.compile(r"Retry after\s+(\d+)\s+seconds", re.IGNORECASE)
+
+
+def _max_retry_after_seconds(errors: list[str]) -> int:
+    """Largest ``Retry after N seconds`` in a batch of PropLine errors."""
+    values: list[int] = []
+    for error in errors or []:
+        match = _RETRY_AFTER_RE.search(str(error))
+        if not match:
+            continue
+        try:
+            values.append(int(match.group(1)))
+        except ValueError:
+            continue
+    return max(values) if values else 0
+
 
 def fetch_odds_with_fallback(
     sports: list[str],
@@ -1390,17 +1468,14 @@ def fetch_odds_with_fallback(
     for index, key in enumerate(keys):
         used_key = key
         key_label = f"Key #{index + 1}"
-        # Check persisted quota before spending a request: rolling over after
-        # a full scan doubled both latency and quota use.
+        # The planner already trimmed the sport list to fit the remaining
+        # credits. Only an empty key is skipped here; a key with a handful of
+        # credits left must still be used, otherwise the last requests are
+        # stranded and the next key (often already at zero) absorbs a 429.
         known_remaining = remaining_quota_for_key(key, quota_state_file)
-        if (
-            known_remaining is not None
-            and known_remaining < failover_threshold
-            and index + 1 < len(keys)
-        ):
+        if known_remaining is not None and known_remaining <= 0:
             print(
-                f"Skipping PropLine {key_label}: {known_remaining} requests left "
-                f"(below the {failover_threshold} failover threshold).",
+                f"Skipping PropLine {key_label}: 0 requests left.",
                 file=sys.stderr,
             )
             continue
@@ -1422,25 +1497,41 @@ def fetch_odds_with_fallback(
         )
 
         remaining = result.get("quota", {}).get("X-Daily-Remaining")
-        try:
-            is_low = remaining is not None and int(remaining) < failover_threshold
-        except (TypeError, ValueError):
-            is_low = False
 
         if quota_state_file:
             record_quota(key, result.get("quota", {}), quota_state_file, now)
 
-        if (has_quota_or_auth_error or is_low) and (index + 1 < len(keys)):
-            next_label = f"Key #{index + 2}"
-            print(
-                f"Warning: PropLine {key_label} is low or rate-limited "
-                f"({remaining} remaining). Rolling over to {next_label}...",
-                file=sys.stderr,
-            )
-            continue
+        if has_quota_or_auth_error:
+            # A 429 whose Retry-After runs to the 00:00 UTC reset is daily
+            # exhaustion, not a short burst limit. Persist zero so the next
+            # cycle's planner skips the key instead of retrying every 2 min.
+            retry_after = _max_retry_after_seconds(errors)
+            if quota_state_file and retry_after > 600:
+                record_quota(
+                    key,
+                    {"X-Daily-Remaining": "0"},
+                    quota_state_file,
+                    now,
+                )
+            if index + 1 < len(keys):
+                next_label = f"Key #{index + 2}"
+                print(
+                    f"Warning: PropLine {key_label} is rate-limited "
+                    f"({remaining} remaining). Rolling over to {next_label}...",
+                    file=sys.stderr,
+                )
+                continue
 
         return result, used_key
 
+    if not last_result.get("quotes") and not last_result.get("errors"):
+        return {
+            "quotes": [],
+            "errors": ["All PropLine keys are exhausted for today (0 requests left)."],
+            "warnings": [],
+            "request_count": 0,
+            "quota": {},
+        }, used_key
     return last_result, used_key
 
 
@@ -2018,11 +2109,13 @@ def run_worker(
     if sports is not None:
         scan_sports = list(sports)
     else:
-        # Dynamic active-sport selection (cached 6h; ~6 requests/day, quota-counted).
-        # Only Tier 1 auto-include sports are ever scanned, and only when they
-        # have an upcoming game within SPORT_LOOKAHEAD_DAYS. This keeps thin/obscure
-        # markets (and their limit/ban risk) out of the scan automatically.
-        events_cache = _load_cached_json("sport_events_cache.json", 21600)
+        # Dynamic active-sport selection. The event list is free-tier and
+        # uncounted, so refresh it hourly: with the 24h scan window a 6h cache
+        # would keep polling a sport whose games have already finished. Only
+        # Tier 1 auto-include sports are ever scanned, and only when they have
+        # a game today or overnight. This keeps thin/obscure markets (and their
+        # limit/ban risk) out of the scan automatically.
+        events_cache = _load_cached_json("sport_events_cache.json", 3600)
         events_by_sport: dict[str, list[dict[str, Any]]] = {}
         if events_cache is None:
             api_key_for_events = (keys_to_use[0] if keys_to_use else None) or os.getenv(
@@ -2049,7 +2142,10 @@ def run_worker(
                     f"Skipping {sport}: no event within {scan_lead_hours(sport)}h "
                     "of now (outside its scan window)."
                 )
-        if not scan_sports:
+        if not scan_sports and not any(events_by_sport.values()):
+            # Every sport came back empty, which usually means the free event
+            # feed failed rather than that the whole slate is dark. Fall back
+            # to the last known slate instead of scanning nothing.
             scan_sports = select_scan_sports(
                 [s for s in ACTIVE_SPORTS if s in AUTO_INCLUDE_SPORTS], cached_payload
             )
