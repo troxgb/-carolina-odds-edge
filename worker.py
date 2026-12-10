@@ -269,6 +269,18 @@ def _prop_line_value(quote: dict[str, Any]) -> float | None:
     return value
 
 
+def _prop_move_key(quote: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    """Per-book, per-side identity used to compare prices across scans.
+
+    The side (Over/Under) must be part of the key: both sides share one
+    ``(event, market, player)`` prop, and comparing Over's price to Under's
+    would look like an enormous move every cycle.
+    """
+    side = str(quote.get("selection") or "").strip().casefold()
+    book = str(quote.get("bookmaker_key") or "").casefold()
+    return _prop_group_key(quote) + (book, side)
+
+
 def _prop_moved_since(previous: dict[str, Any], current: dict[str, Any]) -> bool:
     """True when one book's prop moved >= SURGE_PROP_MOVE_CENTS or changed line.
 
@@ -293,32 +305,30 @@ def detect_surge_moved_props(
 ) -> dict[str, int]:
     """Per-sport count of distinct props that genuinely moved since the last scan.
 
-    A prop counts once when the *same bookmaker's* price moved at least
-    ``SURGE_PROP_MOVE_CENTS`` or its line value changed. The identity omits the
-    line so a line change is detected, and includes the bookmaker so two books
-    quoting different numbers never read as movement.
+    A prop counts once when the *same bookmaker's* price on the *same side*
+    moved at least ``SURGE_PROP_MOVE_CENTS`` or its line value changed. The
+    identity omits the line so a line change is detected, includes the bookmaker
+    so two books never read as movement, and includes the side so Over is never
+    compared to Under.
 
     Returns a mapping of ``sport -> moved_prop_count``.
     """
     previous_by_book: dict[
-        str, dict[tuple[str, str, str, str], dict[str, Any]]
+        str, dict[tuple[str, str, str, str, str], dict[str, Any]]
     ] = {}
     for quote in previous_quotes or []:
         if not is_player_prop_quote(quote):
             continue
         sport = str(quote.get("sport") or "")
-        book = str(quote.get("bookmaker_key") or "").casefold()
-        key = _prop_group_key(quote) + (book,)
-        previous_by_book.setdefault(sport, {})[key] = quote
+        previous_by_book.setdefault(sport, {})[_prop_move_key(quote)] = quote
 
     moved_props: dict[str, set[tuple[str, str, str]]] = {}
     for quote in quotes or []:
         if not is_player_prop_quote(quote):
             continue
         sport = str(quote.get("sport") or "")
-        book = str(quote.get("bookmaker_key") or "").casefold()
         prop_key = _prop_group_key(quote)
-        previous = previous_by_book.get(sport, {}).get(prop_key + (book,))
+        previous = previous_by_book.get(sport, {}).get(_prop_move_key(quote))
         if previous is not None and _prop_moved_since(previous, quote):
             moved_props.setdefault(sport, set()).add(prop_key)
     return {sport: len(keys) for sport, keys in moved_props.items()}

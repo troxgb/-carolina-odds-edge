@@ -1248,6 +1248,7 @@ class WorkerTests(unittest.TestCase):
         odds_american,
         sport="NBA",
         book="draftkings",
+        side="Over",
     ):
         return {
             "sport": sport,
@@ -1258,6 +1259,7 @@ class WorkerTests(unittest.TestCase):
             "player_name": f"{player} (LAL)",
             "point": line,
             "bookmaker_key": book,
+            "selection": side,
             "odds_american": odds_american,
         }
 
@@ -1295,6 +1297,21 @@ class WorkerTests(unittest.TestCase):
         previous = [self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110)]
         current = [self._prop_quote("g1", "Player Points", "Jokic", 23.5, -110)]
         self.assertEqual(detect_surge_moved_props(current, previous).get("NBA"), 1)
+
+    def test_surge_detection_does_not_compare_over_to_under(self):
+        # Over and Under share one prop identity. Prices are identical across
+        # cycles; only the quote order flips, so a side-blind key would store
+        # Under last in one cycle and Over last in the next, then compare -250
+        # to +200 and report a phantom move.
+        previous = [
+            self._prop_quote("g1", "Player Assists", "McDavid", 0.5, 200, book="betrivers", side="Over"),
+            self._prop_quote("g1", "Player Assists", "McDavid", 0.5, -250, book="betrivers", side="Under"),
+        ]
+        current = [
+            self._prop_quote("g1", "Player Assists", "McDavid", 0.5, -250, book="betrivers", side="Under"),
+            self._prop_quote("g1", "Player Assists", "McDavid", 0.5, 200, book="betrivers", side="Over"),
+        ]
+        self.assertEqual(detect_surge_moved_props(current, previous), {})
 
     def test_surge_detection_counts_prop_once_across_books(self):
         previous = [
