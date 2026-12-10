@@ -42,9 +42,22 @@ PLAYER_PROP_LABELS = {
     "player_points": "Player Points",
     "player_rebounds": "Player Rebounds",
     "player_assists": "Player Assists",
+    "player_threes": "Player Threes",
+    "player_points_rebounds_assists": "Points + Rebounds + Assists",
+    "player_points_assists": "Points + Assists",
+    "player_points_rebounds": "Points + Rebounds",
+    "player_rebounds_assists": "Rebounds + Assists",
     "player_pass_yds": "Passing Yards",
+    "player_pass_attempts": "Passing Attempts",
+    "player_pass_completions": "Passing Completions",
+    "player_pass_interceptions": "Interceptions Thrown",
     "player_rush_yds": "Rushing Yards",
+    "player_rush_attempts": "Rushing Attempts",
+    "player_rush_reception_yds": "Rushing + Receiving Yards",
     "player_reception_yds": "Receiving Yards",
+    "player_shots_on_goal": "Shots on Goal",
+    "player_blocked_shots": "Blocked Shots",
+    "player_power_play_points": "Power Play Points",
 }
 
 _QUOTA_LOCK = threading.Lock()

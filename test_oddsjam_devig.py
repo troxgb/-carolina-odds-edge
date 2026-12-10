@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from oddsjam_devig import (
@@ -9,6 +10,7 @@ from oddsjam_devig import (
     scan_prop_ev,
     weighted_median,
 )
+from scanner_config import CONFIG
 
 NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 KICKOFF = (NOW + timedelta(hours=8)).isoformat()
@@ -430,7 +432,13 @@ class PropScanTests(unittest.TestCase):
             if quote["bookmaker_key"] == "fanduel" and quote["selection"] == "Over":
                 quote["odds_decimal_net"] = decimal(115)
                 quote["fee_rule"] = "test fee"
-        result = scan_prop_ev(quotes, now=NOW)
+        # This case tests fee/tier flags, not the EV floor, so lower the floor
+        # enough that the post-fee price still surfaces as an opportunity.
+        result = scan_prop_ev(
+            quotes,
+            config=replace(CONFIG, prop_min_ev_pct=3.0),
+            now=NOW,
+        )
         over = next(
             row
             for row in result["opportunities"]

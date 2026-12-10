@@ -1240,7 +1240,15 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(state.get("NBA", {}).get("last_scanned_at"), 1790000000.0)
 
     @staticmethod
-    def _prop_quote(event_id, market, player, line, odds_american, sport="NBA"):
+    def _prop_quote(
+        event_id,
+        market,
+        player,
+        line,
+        odds_american,
+        sport="NBA",
+        book="draftkings",
+    ):
         return {
             "sport": sport,
             "event_id": event_id,
@@ -1248,7 +1256,8 @@ class WorkerTests(unittest.TestCase):
             "is_player_prop": True,
             "player_id": player,
             "player_name": f"{player} (LAL)",
-            "line": line,
+            "point": line,
+            "bookmaker_key": book,
             "odds_american": odds_american,
         }
 
@@ -1268,6 +1277,35 @@ class WorkerTests(unittest.TestCase):
         previous = [self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110)]
         current = [self._prop_quote("g1", "Player Points", "Jokic", 22.5, -105)]
         self.assertEqual(detect_surge_moved_props(current, previous), {})
+
+    def test_surge_detection_ignores_cross_book_price_differences(self):
+        # Same two books, same prices, but the quote order flips between
+        # cycles. Book-to-book comparison must see no movement.
+        previous = [
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110, book="draftkings"),
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -120, book="fanduel"),
+        ]
+        current = [
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -120, book="fanduel"),
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110, book="draftkings"),
+        ]
+        self.assertEqual(detect_surge_moved_props(current, previous), {})
+
+    def test_surge_detection_counts_line_change(self):
+        previous = [self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110)]
+        current = [self._prop_quote("g1", "Player Points", "Jokic", 23.5, -110)]
+        self.assertEqual(detect_surge_moved_props(current, previous).get("NBA"), 1)
+
+    def test_surge_detection_counts_prop_once_across_books(self):
+        previous = [
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110, book="draftkings"),
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110, book="fanduel"),
+        ]
+        current = [
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -95, book="draftkings"),
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -95, book="fanduel"),
+        ]
+        self.assertEqual(detect_surge_moved_props(current, previous).get("NBA"), 1)
 
     def test_plan_cycle_budget_respects_surge_priority_within_budget(self):
         now = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)  # 01:00 ET
@@ -1459,11 +1497,27 @@ class WorkerTests(unittest.TestCase):
         )
         self.assertEqual(_max_retry_after_seconds(["no header"]), 0)
 
-    def test_default_ev_floor_is_3_5_percent_with_no_upper_cap(self):
-        self.assertEqual(DEFAULT_MIN_EV_THRESHOLD, 3.5)
-        self.assertEqual(CONFIG.worker_min_ev_pct, 3.5)
+    def test_default_ev_floor_is_4_percent_with_no_upper_cap(self):
+        self.assertEqual(DEFAULT_MIN_EV_THRESHOLD, 4.0)
+        self.assertEqual(CONFIG.worker_min_ev_pct, 4.0)
         self.assertIsNone(DEFAULT_MAX_EV_THRESHOLD)
         self.assertIsNone(CONFIG.worker_max_ev_pct)
+
+    def test_prop_floor_and_expanded_markets(self):
+        self.assertEqual(CONFIG.prop_min_ev_pct, 4.0)
+        nba = CONFIG.player_prop_markets_for_sport("basketball_nba")
+        self.assertIn("player_threes", nba)
+        self.assertIn("player_points_rebounds_assists", nba)
+        nfl = CONFIG.player_prop_markets_for_sport("football_nfl")
+        self.assertIn("player_pass_attempts", nfl)
+        self.assertIn("player_pass_interceptions", nfl)
+        self.assertIn("player_rush_reception_yds", nfl)
+        ncaab = CONFIG.player_prop_markets_for_sport("basketball_ncaab")
+        self.assertIn("player_threes", ncaab)
+        nhl = CONFIG.player_prop_markets_for_sport("hockey_nhl")
+        self.assertIn("player_shots_on_goal", nhl)
+        self.assertIn("player_blocked_shots", nhl)
+        self.assertIn("player_power_play_points", nhl)
 
     def test_worker_ev_settings_allow_uncapped_environment(self):
         with patch.dict(

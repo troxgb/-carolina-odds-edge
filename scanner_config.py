@@ -104,7 +104,7 @@ class ScannerConfig:
     # Every edge at or above this floor is alerted. There is intentionally no
     # upper cap: large edges remain visible and alertable (the UI still adds a
     # "verify" flag above verify_ev_pct).
-    worker_min_ev_pct: float = 3.5
+    worker_min_ev_pct: float = 4.0
     worker_max_ev_pct: float | None = None
     # Spreads were the weakest market in backtests (negative ROI in peak and
     # off-hours samples). They must clear this higher floor before alerting.
@@ -152,7 +152,7 @@ class ScannerConfig:
     # Props get their own +EV path because no single book prices every player.
     # Each two-sided main line is de-vigged (multiplicative + power, lower fair
     # probability) and blended with sharp-weighted consensus.
-    prop_min_ev_pct: float = 3.5
+    prop_min_ev_pct: float = 4.0
     prop_min_consensus_books: int = 3
     prop_ev_american_min: int = -250
     prop_ev_american_max: int = 200
@@ -204,7 +204,16 @@ class ScannerConfig:
     ] = (
         (
             "basketball_nba",
-            ("player_points", "player_rebounds", "player_assists"),
+            (
+                "player_points",
+                "player_rebounds",
+                "player_assists",
+                "player_threes",
+                "player_points_rebounds_assists",
+                "player_points_assists",
+                "player_points_rebounds",
+                "player_rebounds_assists",
+            ),
         ),
         (
             "basketball_wnba",
@@ -212,7 +221,12 @@ class ScannerConfig:
         ),
         (
             "basketball_ncaab",
-            ("player_points", "player_rebounds", "player_assists"),
+            (
+                "player_points",
+                "player_rebounds",
+                "player_assists",
+                "player_threes",
+            ),
         ),
         (
             "football_nfl",
@@ -222,11 +236,26 @@ class ScannerConfig:
                 "player_reception_yds",
                 "player_pass_tds",
                 "player_receptions",
+                "player_pass_completions",
+                "player_pass_attempts",
+                "player_pass_interceptions",
+                "player_rush_attempts",
+                "player_rush_reception_yds",
             ),
         ),
         (
             "football_ncaaf",
             ("player_pass_yds", "player_rush_yds", "player_reception_yds"),
+        ),
+        (
+            "hockey_nhl",
+            (
+                "player_shots_on_goal",
+                "player_assists",
+                "player_points",
+                "player_blocked_shots",
+                "player_power_play_points",
+            ),
         ),
     )
 

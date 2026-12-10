@@ -890,7 +890,10 @@ class PropLineApiTests(unittest.TestCase):
             {
                 "markets": (
                     "h2h,spreads,totals,"
-                    "player_points,player_rebounds,player_assists"
+                    "player_points,player_rebounds,player_assists,"
+                    "player_threes,player_points_rebounds_assists,"
+                    "player_points_assists,player_points_rebounds,"
+                    "player_rebounds_assists"
                 ),
                 "bookmakers": ",".join(
                     [
@@ -1088,16 +1091,22 @@ class PropLineApiTests(unittest.TestCase):
     def test_bulk_markets_include_player_props_per_sport(self):
         self.assertEqual(
             sport_markets("NBA"),
-            "h2h,spreads,totals,player_points,player_rebounds,player_assists",
+            "h2h,spreads,totals,player_points,player_rebounds,player_assists,"
+            "player_threes,player_points_rebounds_assists,player_points_assists,"
+            "player_points_rebounds,player_rebounds_assists",
         )
         self.assertEqual(
             sport_markets("NCAAB"),
-            "h2h,spreads,totals,player_points,player_rebounds,player_assists",
+            "h2h,spreads,totals,player_points,player_rebounds,player_assists,"
+            "player_threes",
         )
         self.assertEqual(
             sport_markets("NFL"),
             "h2h,spreads,totals,player_pass_yds,player_rush_yds,"
-            "player_reception_yds,player_pass_tds,player_receptions",
+            "player_reception_yds,player_pass_tds,player_receptions,"
+            "player_pass_completions,player_pass_attempts,"
+            "player_pass_interceptions,player_rush_attempts,"
+            "player_rush_reception_yds",
         )
         self.assertEqual(
             sport_markets("NCAAF"),

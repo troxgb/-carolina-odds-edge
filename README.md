@@ -20,11 +20,17 @@ flag off restores alternate lines but needs far more than the 1 GB VPS this runs
 on. Player-prop rows are additionally limited to the markets configured in
 `player_prop_markets_by_sport`.
 For NBA/NCAAB the same request also asks for `player_points`, `player_rebounds`,
-and `player_assists`; for NFL/NCAAF it asks for `player_pass_yds`,
-`player_rush_yds`, and `player_reception_yds`. Player props are used only to find
-arbitrage (Over vs Under at the same line at two venues). They never receive a
-Pinnacle +EV evaluation, are never shown on the +EV board, and are never written
-to the Pinnacle +EV/CLV snapshot tables.
+and `player_assists` (plus `player_threes`, and for NBA the
+`player_points_rebounds_assists` / `points+assists` / `points+rebounds` /
+`rebounds+assists` combos); for NFL/NCAAF it asks for `player_pass_yds`,
+`player_rush_yds`, and `player_reception_yds` (plus passing
+attempts/completions/interceptions, rushing attempts, and rushing+receiving
+yards for NFL); for NHL it asks for `player_shots_on_goal`, `player_assists`,
+`player_points`, `player_blocked_shots`, and `player_power_play_points`.
+Two-sided main-line props are de-vigged into a sharp-weighted consensus and
+evaluated by the prop +EV engine, and they also feed the prop arbitrage check.
+Props never receive a Pinnacle mainline +EV evaluation and are never written to
+the Pinnacle +EV/CLV snapshot tables.
 upcoming scans show events whose kickoff is still in the future in US Eastern
 time, while live scans show events marked live and not completed by the API.
 Event times are displayed in US Eastern time (`America/New_York`). Requests
@@ -112,10 +118,12 @@ spending `/odds` credits again. State lives in `poll_state.json`
 - **Pre-Game** (`90-240 min` before kickoff): cooldown `360s` (6 min).
 - **Standard** (`4h-24h` before kickoff, incl. the NFL opener lead): cooldown
   `900s` (15 min).
-- **Surge**: when >= 3 consensus prop lines move >= 10¢ (or change line value)
-  between consecutive scans, the sport's cooldown drops to `0s` and its
-  `sport_scan_priority` is boosted to the top of the quota plan for a 10-minute
-  surge window.
+- **Surge**: when >= 3 distinct player props genuinely move (same bookmaker
+  price shift >= 10¢, or a line-value change) between consecutive scans, the
+  sport's cooldown drops to `0s` and its `sport_scan_priority` is boosted to the
+  top of the quota plan for a 10-minute surge window. Movement is compared
+  book-to-book, so two books quoting different prices is never mistaken for a
+  move.
 
 Sports with no event inside the 24h scan window stay skipped entirely (no Idle
 poll added). Surge is strictly quota-gated: it never bypasses
@@ -138,7 +146,7 @@ for the headline EV and eligibility, and the average price fillable for a
 level is valued at the worst published level and flagged as unmodelled. Alert
 selection and ranking use executable EV, so a thin book cannot outrank a deeper
 one on a price that cannot be filled. Nothing is newly dropped on liquidity
-grounds — eligible alerts are still decided by the quoted EV and the 3.5% floor.
+grounds — eligible alerts are still decided by the quoted EV and the 4.0% floor.
 
 `liquidity_updated_at` is often older than the quote (Novig median ~21 minutes,
 ProphetX ~8 minutes), so treat displayed liquidity as indicative rather than
@@ -275,7 +283,7 @@ TELEGRAM_BOT_TOKEN=123456:bot-token
 TELEGRAM_CHAT_ID=-1001234567890
 ```
 
-Optional variables include `WORKER_MIN_EV_PCT` (default `3.5`),
+Optional variables include `WORKER_MIN_EV_PCT` (default `4.0`),
 `WORKER_MAX_EV_PCT` (default uncapped; set to `none` or leave unset),
 `WORKER_OFFSEASON_SPORTS` (comma-separated sport labels), `QUOTA_STATE_FILE`,
 `CACHED_ODDS_FILE`, `ALERT_HISTORY_FILE`, `BETS_DB_PATH`, and
@@ -289,7 +297,7 @@ The error includes the new ID in `parameters.migrate_to_chat_id`; update
 `TELEGRAM_CHAT_ID` to that value. `getChat` still answers for the old ID, so
 confirm delivery with a real `sendMessage`, not `getChat`.
 
-The +EV worker floor is 3.5% with no upper cap; large edges stay alertable and
+The +EV worker floor is 4.0% with no upper cap; large edges stay alertable and
 still carry the existing high-EV "verify" flag. Kelly stakes are reported in
 0.25u increments (1u = 1% of bankroll). Arbitrage alerts show both legs, venue,
 odds, stake, locked payout, and player-prop details when applicable; an
@@ -325,7 +333,7 @@ $10.00 in profit.
   alongside the interactive board minimum EV (2%), the split freshness windows
   (`api_max_age_seconds` 60s, `max_quote_age_seconds` 300s),
   maximum Pinnacle overround (1.06), bankroll/Kelly caps, and line-adjusted
-  controls. The automated worker uses a separate 3.5% floor (`worker_min_ev_pct`)
+  controls. The automated worker uses a separate 4.0% floor (`worker_min_ev_pct`)
   and no upper cap (`worker_max_ev_pct = None`). Line
   adjustments default off, with `max_line_diff` set to 1.5 points and their
   Kelly fraction defaulting to half the exact-match fraction. The configured

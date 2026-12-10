@@ -234,65 +234,94 @@ def save_poll_state(path: str, state: dict[str, Any]) -> None:
     _atomic_write_json(path, state)
 
 
-def _prop_identity(quote: dict[str, Any]) -> tuple[str, str, str, str]:
-    """Stable identity of one prop line: (event, market, player, line)."""
+def _prop_group_key(quote: dict[str, Any]) -> tuple[str, str, str]:
+    """Stable identity of one player prop, independent of book and line.
+
+    Excluding the line lets a genuine line move (``3.5 -> 4.0``) be detected;
+    adding the bookmaker (see ``detect_surge_moved_props``) keeps two books'
+    different prices from being mistaken for movement.
+    """
     player = str(
         quote.get("player_id")
         or _normalize_player_name(quote.get("player_name"))
         or ""
     )
+    market = (
+        str(quote.get("market_key") or quote.get("market") or "")
+        .split(":", 1)[0]
+        .casefold()
+    )
     return (
         str(quote.get("event_id") or quote.get("game_id") or ""),
-        str(quote.get("market") or quote.get("market_key") or ""),
+        market,
         player,
-        str(quote.get("line") if quote.get("line") is not None else quote.get("point") or ""),
     )
 
 
+def _prop_line_value(quote: dict[str, Any]) -> float | None:
+    raw = quote.get("point")
+    if raw is None:
+        raw = quote.get("line")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value
+
+
 def _prop_moved_since(previous: dict[str, Any], current: dict[str, Any]) -> bool:
-    """True when a prop line moved >= SURGE_PROP_MOVE_CENTS (American odds) or changed line value."""
+    """True when one book's prop moved >= SURGE_PROP_MOVE_CENTS or changed line.
+
+    ``previous`` and ``current`` must describe the *same bookmaker* on the same
+    prop; comparing different books' prices would manufacture false moves.
+    """
     prev_american = previous.get("odds_american")
     curr_american = current.get("odds_american")
-    if isinstance(prev_american, (int, float)) and isinstance(curr_american, (int, float)):
+    if isinstance(prev_american, (int, float)) and isinstance(
+        curr_american, (int, float)
+    ):
         if abs(float(prev_american) - float(curr_american)) >= SURGE_PROP_MOVE_CENTS:
             return True
-    prev_line = previous.get("line")
-    curr_line = current.get("line")
-    if prev_line is None or curr_line is None:
-        if prev_line != curr_line:
-            return True
-    elif float(prev_line) != float(curr_line):
-        return True
-    return False
+    prev_line = _prop_line_value(previous)
+    curr_line = _prop_line_value(current)
+    return prev_line != curr_line
 
 
 def detect_surge_moved_props(
     quotes: list[dict[str, Any]] | None,
     previous_quotes: list[dict[str, Any]] | None,
 ) -> dict[str, int]:
-    """Per-sport count of distinct prop lines that moved >= SURGE_PROP_MOVE_CENTS
-    since the previous scan snapshot (consecutive-poll momentum).
+    """Per-sport count of distinct props that genuinely moved since the last scan.
 
-    Returns a mapping of ``sport -> moved_prop_count``. Only player-prop quotes
-    are considered, and each prop line is tracked once per sport via its identity.
+    A prop counts once when the *same bookmaker's* price moved at least
+    ``SURGE_PROP_MOVE_CENTS`` or its line value changed. The identity omits the
+    line so a line change is detected, and includes the bookmaker so two books
+    quoting different numbers never read as movement.
+
+    Returns a mapping of ``sport -> moved_prop_count``.
     """
-    previous_by_sport: dict[str, dict[tuple[str, str, str, str], dict[str, Any]]] = {}
+    previous_by_book: dict[
+        str, dict[tuple[str, str, str, str], dict[str, Any]]
+    ] = {}
     for quote in previous_quotes or []:
         if not is_player_prop_quote(quote):
             continue
         sport = str(quote.get("sport") or "")
-        previous_by_sport.setdefault(sport, {})[_prop_identity(quote)] = quote
-    moved_keys: dict[str, set[tuple[str, str, str, str]]] = {}
+        book = str(quote.get("bookmaker_key") or "").casefold()
+        key = _prop_group_key(quote) + (book,)
+        previous_by_book.setdefault(sport, {})[key] = quote
+
+    moved_props: dict[str, set[tuple[str, str, str]]] = {}
     for quote in quotes or []:
         if not is_player_prop_quote(quote):
             continue
         sport = str(quote.get("sport") or "")
-        bucket = previous_by_sport.setdefault(sport, {})
-        key = _prop_identity(quote)
-        if key in bucket and _prop_moved_since(bucket[key], quote):
-            bucket[key] = quote
-            moved_keys.setdefault(sport, set()).add(key)
-    return {sport: len(keys) for sport, keys in moved_keys.items()}
+        book = str(quote.get("bookmaker_key") or "").casefold()
+        prop_key = _prop_group_key(quote)
+        previous = previous_by_book.get(sport, {}).get(prop_key + (book,))
+        if previous is not None and _prop_moved_since(previous, quote):
+            moved_props.setdefault(sport, set()).add(prop_key)
+    return {sport: len(keys) for sport, keys in moved_props.items()}
 
 
 # Cron cadence model used ONLY to pace quota spend across the day (see
