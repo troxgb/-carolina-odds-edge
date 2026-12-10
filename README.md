@@ -118,12 +118,15 @@ spending `/odds` credits again. State lives in `poll_state.json`
 - **Pre-Game** (`90-240 min` before kickoff): cooldown `360s` (6 min).
 - **Standard** (`4h-24h` before kickoff, incl. the NFL opener lead): cooldown
   `900s` (15 min).
-- **Surge**: when >= 3 distinct player props genuinely move (same bookmaker
-  price shift >= 10¢, or a line-value change) between consecutive scans, the
-  sport's cooldown drops to `0s` and its `sport_scan_priority` is boosted to the
-  top of the quota plan for a 10-minute surge window. Movement is compared
-  book-to-book, so two books quoting different prices is never mistaken for a
-  move.
+- **Surge**: when >= 3 distinct player props genuinely move between consecutive
+  scans, the sport's cooldown drops to `0s` and its `sport_scan_priority` is
+  boosted to the top of the quota plan for a 10-minute surge window. A move must
+  be confirmed by at least 2 books on the same side, line and period (a >= 10¢
+  like-for-like price shift, or a line-ladder change), so Over/Under, different
+  lines and different books are never diffed against each other. Ladder /
+  continuous-repricing venues (Kalshi, Novig, ProphetX) are ignored for surge so
+  their constant restating does not pin every cycle at the `0s` cooldown; they
+  still price the EV consensus.
 
 Sports with no event inside the 24h scan window stay skipped entirely (no Idle
 poll added). Surge is strictly quota-gated: it never bypasses

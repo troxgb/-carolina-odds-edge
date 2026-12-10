@@ -1263,17 +1263,25 @@ class WorkerTests(unittest.TestCase):
             "odds_american": odds_american,
         }
 
-    def test_surge_detection_counts_moved_props(self):
+    def test_surge_detection_counts_confirmed_multi_book_move(self):
         previous = [
-            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110),
-            self._prop_quote("g1", "Player Points", "Murray", 20.5, -105),
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110, book="draftkings"),
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110, book="fanduel"),
+            self._prop_quote("g1", "Player Points", "Murray", 20.5, -105, book="draftkings"),
         ]
         current = [
-            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -95),
-            self._prop_quote("g1", "Player Points", "Murray", 20.5, -105),
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -95, book="draftkings"),
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -95, book="fanduel"),
+            self._prop_quote("g1", "Player Points", "Murray", 20.5, -105, book="draftkings"),
         ]
         moved = detect_surge_moved_props(current, previous)
         self.assertEqual(moved.get("NBA"), 1)
+
+    def test_surge_detection_ignores_single_book_move(self):
+        # One book repricing on its own is not consensus movement.
+        previous = [self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110, book="draftkings")]
+        current = [self._prop_quote("g1", "Player Points", "Jokic", 22.5, -95, book="draftkings")]
+        self.assertEqual(detect_surge_moved_props(current, previous), {})
 
     def test_surge_detection_ignores_unmoved_props(self):
         previous = [self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110)]
@@ -1293,16 +1301,50 @@ class WorkerTests(unittest.TestCase):
         ]
         self.assertEqual(detect_surge_moved_props(current, previous), {})
 
-    def test_surge_detection_counts_line_change(self):
-        previous = [self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110)]
-        current = [self._prop_quote("g1", "Player Points", "Jokic", 23.5, -110)]
+    def test_surge_detection_counts_confirmed_line_change(self):
+        previous = [
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110, book="draftkings"),
+            self._prop_quote("g1", "Player Points", "Jokic", 22.5, -110, book="fanduel"),
+        ]
+        current = [
+            self._prop_quote("g1", "Player Points", "Jokic", 23.5, -110, book="draftkings"),
+            self._prop_quote("g1", "Player Points", "Jokic", 23.5, -110, book="fanduel"),
+        ]
         self.assertEqual(detect_surge_moved_props(current, previous).get("NBA"), 1)
+
+    def test_surge_detection_ignores_ladder_rungs(self):
+        # Kalshi lists a ladder (0.5 and 1.5) all marked main. Comparing one
+        # rung's price to another's must never read as movement, and Kalshi is
+        # ignored for surge entirely.
+        previous = [
+            self._prop_quote("g1", "Player Points", "Jokic", 0.5, 194, book="kalshi"),
+            self._prop_quote("g1", "Player Points", "Jokic", 1.5, 900, book="kalshi"),
+            self._prop_quote("g1", "Player Points", "Jokic", 0.5, -223, book="kalshi", side="Under"),
+            self._prop_quote("g1", "Player Points", "Jokic", 1.5, -1567, book="kalshi", side="Under"),
+        ]
+        current = [
+            self._prop_quote("g1", "Player Points", "Jokic", 1.5, 900, book="kalshi"),
+            self._prop_quote("g1", "Player Points", "Jokic", 0.5, 194, book="kalshi"),
+            self._prop_quote("g1", "Player Points", "Jokic", 1.5, -1567, book="kalshi", side="Under"),
+            self._prop_quote("g1", "Player Points", "Jokic", 0.5, -223, book="kalshi", side="Under"),
+        ]
+        self.assertEqual(detect_surge_moved_props(current, previous), {})
+
+    def test_surge_detection_ignores_exchange_only_move(self):
+        previous = [
+            self._prop_quote("g1", "Player Assists", "McDavid", 0.5, -525, sport="NHL", book="novig"),
+            self._prop_quote("g1", "Player Assists", "McDavid", 0.5, -500, sport="NHL", book="prophetx"),
+        ]
+        current = [
+            self._prop_quote("g1", "Player Assists", "McDavid", 0.5, -456, sport="NHL", book="novig"),
+            self._prop_quote("g1", "Player Assists", "McDavid", 0.5, -300, sport="NHL", book="prophetx"),
+        ]
+        self.assertEqual(detect_surge_moved_props(current, previous), {})
 
     def test_surge_detection_does_not_compare_over_to_under(self):
         # Over and Under share one prop identity. Prices are identical across
-        # cycles; only the quote order flips, so a side-blind key would store
-        # Under last in one cycle and Over last in the next, then compare -250
-        # to +200 and report a phantom move.
+        # cycles; only the quote order flips, so a side-blind key would compare
+        # Under's price to Over's and report a phantom move.
         previous = [
             self._prop_quote("g1", "Player Assists", "McDavid", 0.5, 200, book="betrivers", side="Over"),
             self._prop_quote("g1", "Player Assists", "McDavid", 0.5, -250, book="betrivers", side="Under"),

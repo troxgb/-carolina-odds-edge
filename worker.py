@@ -155,6 +155,13 @@ MIN_POLL_INTERVAL_SECONDS = 60.0
 SURGE_WINDOW_SECONDS = 10 * 60
 SURGE_PROP_MOVE_CENTS = 10
 SURGE_PROP_MOVE_THRESHOLD = 3
+# Ladder / continuous-repricing venues restate a whole rung of prices every
+# cycle. That reads as noise rather than a market-wide move, so they never set
+# off Surge Mode (they still price the EV consensus and can still be alerted).
+SURGE_IGNORED_BOOKS = frozenset({"kalshi", "novig", "prophetx"})
+# A prop only counts as surging when at least this many distinct books moved
+# together: "consensus" movement, not one book glitching or restating a ladder.
+SURGE_MIN_CONFIRMING_BOOKS = 2
 POLL_STATE_FILE = os.getenv("POLL_STATE_FILE", "poll_state.json")
 
 
@@ -269,23 +276,50 @@ def _prop_line_value(quote: dict[str, Any]) -> float | None:
     return value
 
 
-def _prop_move_key(quote: dict[str, Any]) -> tuple[str, str, str, str, str]:
-    """Per-book, per-side identity used to compare prices across scans.
+def _prop_book(quote: dict[str, Any]) -> str:
+    return str(quote.get("bookmaker_key") or "").casefold()
 
-    The side (Over/Under) must be part of the key: both sides share one
-    ``(event, market, player)`` prop, and comparing Over's price to Under's
-    would look like an enormous move every cycle.
+
+def _prop_side(quote: dict[str, Any]) -> str:
+    return str(quote.get("selection") or "").strip().casefold()
+
+
+def _surge_ignored(quote: dict[str, Any]) -> bool:
+    """True for ladder/continuous-repricing venues that add only noise to surge."""
+    return _prop_book(quote) in SURGE_IGNORED_BOOKS
+
+
+def _prop_quote_key(
+    quote: dict[str, Any],
+) -> tuple[str, str, str, str, str, float | None, str]:
+    """Exact identity of one quote: prop + book + side + line + period.
+
+    The line and period belong here so a book's price ladder (e.g. Kalshi's
+    0.5 / 1.5 / 2.5 rungs) never compares one rung's price to another's. Side
+    and book are part of the key so Over is never diffed against Under, and no
+    book is diffed against another.
     """
-    side = str(quote.get("selection") or "").strip().casefold()
-    book = str(quote.get("bookmaker_key") or "").casefold()
-    return _prop_group_key(quote) + (book, side)
+    return _prop_group_key(quote) + (
+        _prop_book(quote),
+        _prop_side(quote),
+        _prop_line_value(quote),
+        str(quote.get("period") or ""),
+    )
+
+
+def _prop_series_key(
+    quote: dict[str, Any],
+) -> tuple[str, str, str, str, str]:
+    """One book's whole line ladder for a prop, used to spot line changes."""
+    return _prop_group_key(quote) + (_prop_book(quote), _prop_side(quote))
 
 
 def _prop_moved_since(previous: dict[str, Any], current: dict[str, Any]) -> bool:
     """True when one book's prop moved >= SURGE_PROP_MOVE_CENTS or changed line.
 
-    ``previous`` and ``current`` must describe the *same bookmaker* on the same
-    prop; comparing different books' prices would manufacture false moves.
+    ``previous`` and ``current`` must describe the *same bookmaker*, side, line
+    and period on the same prop; comparing any other pair would manufacture
+    false moves.
     """
     prev_american = previous.get("odds_american")
     curr_american = current.get("odds_american")
@@ -303,35 +337,54 @@ def detect_surge_moved_props(
     quotes: list[dict[str, Any]] | None,
     previous_quotes: list[dict[str, Any]] | None,
 ) -> dict[str, int]:
-    """Per-sport count of distinct props that genuinely moved since the last scan.
+    """Per-sport count of props with confirmed, multi-book movement.
 
-    A prop counts once when the *same bookmaker's* price on the *same side*
-    moved at least ``SURGE_PROP_MOVE_CENTS`` or its line value changed. The
-    identity omits the line so a line change is detected, includes the bookmaker
-    so two books never read as movement, and includes the side so Over is never
-    compared to Under.
+    A prop counts once when at least ``SURGE_MIN_CONFIRMING_BOOKS`` distinct
+    (non-ladder) books show either a like-for-like price move of
+    ``>= SURGE_PROP_MOVE_CENTS`` or a change to that book's line ladder since
+    the previous scan. Comparing requires the same book, side, line and period,
+    so ladders, Over/Under and cross-book prices can never read as movement.
 
     Returns a mapping of ``sport -> moved_prop_count``.
     """
-    previous_by_book: dict[
-        str, dict[tuple[str, str, str, str, str], dict[str, Any]]
-    ] = {}
+    previous_exact: dict[tuple[Any, ...], dict[str, Any]] = {}
+    previous_lines: dict[tuple[Any, ...], set[float | None]] = {}
     for quote in previous_quotes or []:
-        if not is_player_prop_quote(quote):
+        if not is_player_prop_quote(quote) or _surge_ignored(quote):
             continue
         sport = str(quote.get("sport") or "")
-        previous_by_book.setdefault(sport, {})[_prop_move_key(quote)] = quote
+        previous_exact[(sport,) + _prop_quote_key(quote)] = quote
+        previous_lines.setdefault(
+            (sport,) + _prop_series_key(quote), set()
+        ).add(_prop_line_value(quote))
+
+    current_lines: dict[tuple[Any, ...], set[float | None]] = {}
+    moved_books: dict[tuple[str, tuple[str, str, str]], set[str]] = {}
+    for quote in quotes or []:
+        if not is_player_prop_quote(quote) or _surge_ignored(quote):
+            continue
+        sport = str(quote.get("sport") or "")
+        prop = _prop_group_key(quote)
+        previous = previous_exact.get((sport,) + _prop_quote_key(quote))
+        if previous is not None and _prop_moved_since(previous, quote):
+            moved_books.setdefault((sport, prop), set()).add(_prop_book(quote))
+        current_lines.setdefault(
+            (sport,) + _prop_series_key(quote), set()
+        ).add(_prop_line_value(quote))
+
+    # A changed line ladder is a move even when the new line has no prior price.
+    for series, lines in current_lines.items():
+        previous_set = previous_lines.get(series)
+        if previous_set is not None and previous_set != lines:
+            sport = series[0]
+            prop = series[1:4]
+            moved_books.setdefault((sport, prop), set()).add(series[4])
 
     moved_props: dict[str, set[tuple[str, str, str]]] = {}
-    for quote in quotes or []:
-        if not is_player_prop_quote(quote):
-            continue
-        sport = str(quote.get("sport") or "")
-        prop_key = _prop_group_key(quote)
-        previous = previous_by_book.get(sport, {}).get(_prop_move_key(quote))
-        if previous is not None and _prop_moved_since(previous, quote):
-            moved_props.setdefault(sport, set()).add(prop_key)
-    return {sport: len(keys) for sport, keys in moved_props.items()}
+    for (sport, prop), books in moved_books.items():
+        if len(books) >= SURGE_MIN_CONFIRMING_BOOKS:
+            moved_props.setdefault(sport, set()).add(prop)
+    return {sport: len(props) for sport, props in moved_props.items()}
 
 
 # Cron cadence model used ONLY to pace quota spend across the day (see
