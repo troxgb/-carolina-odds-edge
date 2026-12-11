@@ -57,7 +57,7 @@ the local IPv6 route was observed to fail TLS intermittently; hostname and
 certificate validation remain enabled. Transient TLS handshake failures are
 retried up to four times with exponential backoff. Read timeouts are **not**
 retried by default: a full NBA/NFL bulk response is 30-60 MB and can take 20s+
-to assemble server-side, so the client waits 30s once instead of killing the
+to assemble server-side, so the client waits 45s once instead of killing the
 response at 10s and re-downloading it. A failed sport does not prevent the
 remaining sports from being attempted.
 

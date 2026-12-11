@@ -79,10 +79,9 @@ class ScannerConfig:
         (7, 0.025),
     )
     # A full NBA/NFL bulk response is 30-60 MB and can take 20s+ to assemble
-    # server-side; a 10s client timeout killed slow-but-successful responses
-    # and then retried them, doubling load. One generous attempt is faster and
-    # cheaper than two short ones, and the server itself 504s around 30s.
-    api_timeout_seconds: int = 30
+    # server-side. One generous attempt is faster and cheaper than two short
+    # ones; the server itself 504s around 30s, so keep this above that mark.
+    api_timeout_seconds: int = 45
     api_timeout_retries: int = 0
     tls_retries: int = 4
     api_max_workers: int = 1
