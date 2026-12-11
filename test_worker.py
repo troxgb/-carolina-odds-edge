@@ -408,6 +408,44 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("💰 <b>FanDuel</b> +120 · <b>+4.2% EV</b>", text)
         self.assertNotIn("Consensus:", text)
 
+    def test_novig_and_prophetx_alerts_show_decimal_in_parentheses(self):
+        base = {
+            "sport": "NBA",
+            "matchup": "Boston Celtics vs San Antonio Spurs",
+            "market": "Player Points",
+            "market_key": "player_points",
+            "selection": "Over",
+            "line": 5.5,
+            "player_name": "Mitchell Robinson",
+            "player_id": "nba:1629011",
+            "is_player_prop": True,
+            "fair_probability": 0.55,
+            "ev_pct": 10.4,
+            "kelly_stake": 10.0,
+        }
+        prophetx = format_telegram_alert(
+            {
+                **base,
+                "sportsbook": "ProphetX",
+                "odds_american": 129,
+                "odds_decimal": 2.2931,
+            }
+        )
+        self.assertIn("💰 <b>ProphetX</b> +129 (2.29) · <b>+10.4% EV</b>", prophetx)
+        self.assertNotIn("(+129)", prophetx)
+
+        novig = format_telegram_alert(
+            {**base, "sportsbook": "Novig", "odds_american": 170, "odds_decimal": 2.70}
+        )
+        self.assertIn("💰 <b>Novig</b> +170 (2.70) · <b>+10.4% EV</b>", novig)
+        self.assertNotIn("(+170)", novig)
+
+        fanduel = format_telegram_alert(
+            {**base, "sportsbook": "FanDuel", "odds_american": 120, "odds_decimal": 2.20}
+        )
+        self.assertIn("💰 <b>FanDuel</b> +120 · <b>+10.4% EV</b>", fanduel)
+        self.assertNotIn("(2.20)", fanduel)
+
     def test_alert_lists_required_min_bet(self):
         opp = {
             "sport": "NBA",
