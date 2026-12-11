@@ -9,6 +9,8 @@ from typing import Any
 from scanner_config import CONFIG, DEVIG_METHODS
 
 PLAYER_PROP_PREFIX = "player_"
+# Prop markets whose feed keys do not use the ``player_`` prefix.
+_NON_PLAYER_PROP_KEYS = frozenset({"goalie_saves"})
 _MILESTONE_SELECTION = re.compile(r"^\s*\d+\s*\+\s*$")
 
 
@@ -690,9 +692,8 @@ def is_prop_alert_book(quote: dict[str, Any], config=CONFIG) -> bool:
 
 
 def is_player_prop_market_key(market_key: Any) -> bool:
-    return str(market_key or "").split(":", 1)[0].casefold().startswith(
-        PLAYER_PROP_PREFIX
-    )
+    base = str(market_key or "").split(":", 1)[0].casefold()
+    return base.startswith(PLAYER_PROP_PREFIX) or base in _NON_PLAYER_PROP_KEYS
 
 
 def is_player_prop_quote(quote: dict[str, Any]) -> bool:

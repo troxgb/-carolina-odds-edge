@@ -74,6 +74,9 @@ PLAYER_PROP_LABELS = {
     "goalie_saves": "Goalie Saves",
 }
 
+# Prop markets whose feed keys do not use the ``player_`` prefix.
+_NON_PLAYER_PROP_KEYS = frozenset({"goalie_saves"})
+
 _QUOTA_LOCK = threading.Lock()
 
 
@@ -397,14 +400,15 @@ def sport_markets(sport_label: str) -> str:
 
 
 def is_player_prop_market(market_key: Any) -> bool:
-    return str(market_key or "").split(":", 1)[0].casefold().startswith("player_")
+    base = str(market_key or "").split(":", 1)[0].casefold()
+    return base.startswith("player_") or base in _NON_PLAYER_PROP_KEYS
 
 
 def _supported_market(market_key: Any) -> bool:
     if not isinstance(market_key, str):
         return False
     base = market_key.split(":", 1)[0].casefold()
-    return base in GAME_MARKETS or base.startswith("player_")
+    return base in GAME_MARKETS or is_player_prop_market(base)
 
 
 # The free tier returns every alternate and milestone line for a market. Only
@@ -562,7 +566,7 @@ def _market_label(
     team: str | None = None,
     player_name: str | None = None,
 ) -> str:
-    if market_key.startswith("player_"):
+    if is_player_prop_market(market_key):
         return PLAYER_PROP_LABELS.get(
             market_key, market_key.replace("_", " ").title()
         )

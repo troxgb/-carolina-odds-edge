@@ -36,17 +36,18 @@ _FULL_GAME_PERIODS = frozenset(
     {"", "full_game", "full game", "game", "regulation", "ft", "none"}
 )
 _PLAYER_NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "v"})
+_NON_PLAYER_PROP_KEYS = frozenset({"goalie_saves"})
 
 
 def _is_player_prop_quote(quote: dict[str, Any]) -> bool:
     if quote.get("is_player_prop") is True:
         return True
-    return (
+    base = (
         str(quote.get("market_key") or quote.get("market") or "")
         .split(":", 1)[0]
         .casefold()
-        .startswith("player_")
     )
+    return base.startswith("player_") or base in _NON_PLAYER_PROP_KEYS
 
 
 def _normalize_player_name(value: Any) -> str:

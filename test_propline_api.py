@@ -107,6 +107,52 @@ class PropLineApiTests(unittest.TestCase):
         self.assertEqual({quote["point"] for quote in quotes}, {44.5})
         self.assertFalse(any(quote["is_player_prop"] for quote in quotes))
 
+    def test_goalie_saves_is_parsed_as_a_two_sided_player_prop(self):
+        # ``goalie_saves`` is a player prop whose feed key does not use the
+        # ``player_`` prefix; it must still parse as a prop so the consensus
+        # engine can evaluate it.
+        events = [
+            {
+                "id": "event-goalie",
+                "home_team": "Home",
+                "away_team": "Away",
+                "bookmakers": [
+                    {
+                        "key": "draftkings",
+                        "markets": [
+                            {
+                                "key": "goalie_saves",
+                                "line_type": "main",
+                                "outcomes": [
+                                    {
+                                        "name": "Over",
+                                        "description": "Igor Shesterkin",
+                                        "price": -115,
+                                        "point": 24.5,
+                                    },
+                                    {
+                                        "name": "Under",
+                                        "description": "Igor Shesterkin",
+                                        "price": -105,
+                                        "point": 24.5,
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+
+        quotes = parse_odds_payload(events, "NHL")
+
+        self.assertEqual(len(quotes), 2)
+        self.assertTrue(all(quote["is_player_prop"] for quote in quotes))
+        self.assertEqual(
+            {quote["player_name"] for quote in quotes}, {"Igor Shesterkin"}
+        )
+        self.assertEqual({quote["market"] for quote in quotes}, {"Goalie Saves"})
+
     def test_approved_bookmaker_quotes_keep_reported_liquidity(self):
         events = [
             {
