@@ -11,4 +11,7 @@ quota_state.json
 freshness_cache.json
 injuries_cache_*.json
 sport_events_cache.json
+poll_state.json
+cached_odds.json
+alert_history.json
 *.tmp
