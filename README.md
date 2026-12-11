@@ -35,8 +35,13 @@ triple-double, first basket, etc.) are deliberately excluded because the engine
 only prices true two-sided Over/Under markets.
 Two-sided main-line props are de-vigged into a sharp-weighted consensus and
 evaluated by the prop +EV engine, and they also feed the prop arbitrage check.
-Props never receive a Pinnacle mainline +EV evaluation and are never written to
-the Pinnacle +EV/CLV snapshot tables.
+The prop +EV floor is 5.0% (the mainline +EV floor stays at 4.0%). Prop-only
+feeds (Kalshi, BetRivers, Bovada, Unibet, Underdog, plus Stoiximan, Elabet,
+Sportzino, Superbet RO, Hard Rock Bet, Tonybet, ReBet, and Polymarket US) were
+added after verifying they carry clean two-sided main-line quotes for the
+configured prop markets; they improve the de-vigging consensus but are never
+alert targets. Props never receive a Pinnacle mainline +EV evaluation and are
+never written to the Pinnacle +EV/CLV snapshot tables.
 upcoming scans show events whose kickoff is still in the future in US Eastern
 time, while live scans show events marked live and not completed by the API.
 Event times are displayed in US Eastern time (`America/New_York`). Requests

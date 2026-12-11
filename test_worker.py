@@ -1563,7 +1563,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(CONFIG.worker_max_ev_pct)
 
     def test_prop_floor_and_expanded_markets(self):
-        self.assertEqual(CONFIG.prop_min_ev_pct, 4.0)
+        self.assertEqual(CONFIG.prop_min_ev_pct, 5.0)
         nba = CONFIG.player_prop_markets_for_sport("basketball_nba")
         self.assertIn("player_threes", nba)
         self.assertIn("player_points_rebounds_assists", nba)

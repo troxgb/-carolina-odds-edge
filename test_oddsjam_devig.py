@@ -317,6 +317,11 @@ class PropScanTests(unittest.TestCase):
         self.assertEqual(over["consensus_book_count"], 3)
 
     def test_underdog_requires_a_clean_payout_multiplier(self):
+        # The clean Underdog case drags the consensus so the alertable
+        # book sits just under the 5.0% prop floor; this test targets the
+        # multiplier rule, not the floor, so lower it for the check.
+        config = replace(CONFIG, prop_min_ev_pct=4.0)
+
         def with_underdog(multiplier):
             return base_quotes() + [
                 prop_quote(
@@ -327,7 +332,7 @@ class PropScanTests(unittest.TestCase):
                 ),
             ]
 
-        clean = scan_prop_ev(with_underdog(1.0), now=NOW)
+        clean = scan_prop_ev(with_underdog(1.0), config=config, now=NOW)
         over = next(
             row
             for row in clean["opportunities"]
@@ -344,7 +349,7 @@ class PropScanTests(unittest.TestCase):
             )
         )
 
-        boosted = scan_prop_ev(with_underdog(1.17), now=NOW)
+        boosted = scan_prop_ev(with_underdog(1.17), config=config, now=NOW)
         over = next(
             row
             for row in boosted["opportunities"]
@@ -404,6 +409,10 @@ class PropScanTests(unittest.TestCase):
         self.assertGreaterEqual(result["diagnostics"]["dropped"]["started"], 1)
 
     def test_post_fee_price_reduces_ev(self):
+        # The pre-fee prophetx Over sits just under the 5.0% prop floor and
+        # the post-fee price is lower still; this test targets the fee, not
+        # the floor, so lower the floor for the check.
+        config = replace(CONFIG, prop_min_ev_pct=4.0)
         gross = [
             prop_quote("pinnacle", "Over", -110),
             prop_quote("pinnacle", "Under", -110),
@@ -412,7 +421,7 @@ class PropScanTests(unittest.TestCase):
             prop_quote("prophetx", "Over", 120),
             prop_quote("prophetx", "Under", -150),
         ]
-        gross_result = scan_prop_ev(gross, now=NOW)
+        gross_result = scan_prop_ev(gross, config=config, now=NOW)
         self.assertTrue(
             any(row["bookmaker_key"] == "prophetx" for row in gross_result["opportunities"])
         )
@@ -421,7 +430,7 @@ class PropScanTests(unittest.TestCase):
             if quote["bookmaker_key"] == "prophetx" and quote["selection"] == "Over":
                 quote["odds_decimal_net"] = decimal(115)
                 quote["fee_rule"] = "ProphetX 2% of net winnings"
-        net_result = scan_prop_ev(gross, now=NOW)
+        net_result = scan_prop_ev(gross, config=config, now=NOW)
         self.assertFalse(
             any(row["bookmaker_key"] == "prophetx" for row in net_result["opportunities"])
         )

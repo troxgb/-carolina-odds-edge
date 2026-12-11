@@ -56,6 +56,36 @@ class PropLineApiTests(unittest.TestCase):
             )
         )
 
+    def test_added_prop_only_books_are_parsed_and_weighted(self):
+        from scanner_config import CONFIG
+
+        added = (
+            "stoiximan",
+            "elabet",
+            "sportzino",
+            "superbet_ro",
+            "hardrock",
+            "tonybet",
+            "rebet",
+            "polymarket_us",
+        )
+        self.assertTrue(set(added).issubset(set(PROP_BOOKMAKER_NAMES)))
+        weights = dict(CONFIG.prop_book_weights)
+        for key in added:
+            self.assertIn(key, weights)
+            self.assertGreater(weights[key], 0.0)
+            # Prop-only feeds are never alert targets.
+            self.assertNotIn(key, CONFIG.prop_alert_bookmakers)
+        # All new prop-only books sit at the Tier 3 weight, matching the
+        # configured weight tiers.
+        for key in added:
+            self.assertEqual(weights[key], 1.00)
+        # The NC alert book set is unchanged.
+        self.assertEqual(
+            set(CONFIG.prop_alert_bookmakers),
+            set(APPROVED_BOOKMAKERS),
+        )
+
     def test_american_prices_and_invalid_values(self):
         self.assertAlmostEqual(american_to_decimal(-110), 1.9090909)
         self.assertEqual(american_to_decimal(150), 2.5)
@@ -835,6 +865,64 @@ class PropLineApiTests(unittest.TestCase):
         self.assertTrue(underdog)
         self.assertTrue(
             all(quote["payout_multiplier"] == 1.0 for quote in underdog)
+        )
+
+    def test_added_prop_only_book_elabet_parses_prop_quotes_only(self):
+        def prop_market(outcomes):
+            return {
+                "key": "player_pass_yds",
+                "line_type": "main",
+                "outcomes": outcomes,
+            }
+
+        events = [
+            {
+                "id": "event-elabet-prop",
+                "home_team": "Home",
+                "away_team": "Away",
+                "bookmakers": [
+                    {
+                        "key": "elabet",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Home", "price": 120},
+                                    {"name": "Away", "price": -130},
+                                ],
+                            },
+                            prop_market(
+                                [
+                                    {
+                                        "name": "Over",
+                                        "description": "QB One",
+                                        "player_id": "p1",
+                                        "price": -110,
+                                        "point": 250.5,
+                                    },
+                                    {
+                                        "name": "Under",
+                                        "description": "QB One",
+                                        "player_id": "p1",
+                                        "price": -110,
+                                        "point": 250.5,
+                                    },
+                                ]
+                            ),
+                        ],
+                    },
+                ],
+            }
+        ]
+
+        quotes = parse_odds_payload(events, "NFL")
+
+        self.assertEqual({quote["bookmaker_key"] for quote in quotes}, {"elabet"})
+        self.assertFalse(
+            any(not quote["is_player_prop"] for quote in quotes)
+        )
+        self.assertEqual(
+            {quote["sportsbook"] for quote in quotes}, {"Elabet"}
         )
 
     def test_parser_includes_pinnacle_without_mixing_three_way_books(self):

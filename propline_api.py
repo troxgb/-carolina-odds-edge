@@ -148,12 +148,24 @@ APPROVED_BOOKMAKERS = {
 
 # Player props get a wider book net than mainlines. These feeds are parsed for
 # prop markets only, so they never become mainline +EV or arbitrage targets.
+# The additional books (Stoiximan, Elabet, Sportzino, Superbet RO, Hard Rock
+# Bet, Tonybet, ReBet, Polymarket US) carry clean two-sided main-line prop
+# quotes for the configured prop markets; they improve the de-vigging
+# consensus but are never alert targets.
 PROP_BOOKMAKER_NAMES = {
     "kalshi": "Kalshi",
     "betrivers": "BetRivers",
     "bovada": "Bovada",
     "unibet": "Unibet",
     "underdog": "Underdog",
+    "stoiximan": "Stoiximan",
+    "elabet": "Elabet",
+    "sportzino": "Sportzino",
+    "superbet_ro": "Superbet RO",
+    "hardrock": "Hard Rock Bet",
+    "tonybet": "Tonybet",
+    "rebet": "ReBet",
+    "polymarket_us": "Polymarket US",
 }
 
 

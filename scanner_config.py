@@ -160,8 +160,9 @@ class ScannerConfig:
     # --- Player prop +EV (multi-book consensus) -----------------------------
     # Props get their own +EV path because no single book prices every player.
     # Each two-sided main line is de-vigged (multiplicative + power, lower fair
-    # probability) and blended with sharp-weighted consensus.
-    prop_min_ev_pct: float = 4.0
+    # probability) and blended with sharp-weighted consensus. The prop +EV
+    # floor is 5.0% (higher than the 4.0% mainline +EV floor).
+    prop_min_ev_pct: float = 5.0
     prop_min_consensus_books: int = 3
     prop_ev_american_min: int = -250
     prop_ev_american_max: int = 200
@@ -169,6 +170,9 @@ class ScannerConfig:
     prop_outlier_clamp: float = 0.05
     # Tier 1 sharp/DFS-consensus feeds, Tier 2 FanDuel, Tier 3 two-way books.
     # Caesars/Bet365/Circa are paid-tier only and are intentionally absent.
+    # The additional prop-only feeds (Stoiximan, Elabet, Sportzino,
+    # Superbet RO, Hard Rock Bet, Tonybet, ReBet, Polymarket US) price
+    # consensus only and are never alert targets.
     prop_book_weights: tuple[tuple[str, float], ...] = (
         ("pinnacle", 1.50),
         ("novig", 1.50),
@@ -183,6 +187,14 @@ class ScannerConfig:
         ("bovada", 1.00),
         ("unibet", 1.00),
         ("underdog", 1.00),
+        ("stoiximan", 1.00),
+        ("elabet", 1.00),
+        ("sportzino", 1.00),
+        ("superbet_ro", 1.00),
+        ("hardrock", 1.00),
+        ("tonybet", 1.00),
+        ("rebet", 1.00),
+        ("polymarket_us", 1.00),
     )
     prop_excluded_bookmakers: tuple[str, ...] = (
         "prizepicks",
