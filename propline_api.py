@@ -68,6 +68,9 @@ PLAYER_PROP_LABELS = {
     "player_tackles_assists": "Tackles + Assists",
     "player_solo_tackles": "Solo Tackles",
     "player_sacks": "Sacks",
+    "player_pass_rush_yds": "Pass + Rush Yards",
+    "player_extra_points_made": "Extra Points Made",
+    "player_goals": "Player Goals",
     "player_shots_on_goal": "Shots on Goal",
     "player_blocked_shots": "Blocked Shots",
     "player_power_play_points": "Power Play Points",
@@ -785,6 +788,17 @@ def parse_odds_payload(
                     decimal_odds = american_to_decimal(outcome.get("price"))
                     if decimal_odds is None:
                         continue
+                    # Prefer PropLine's own decimal when reported: exchange
+                    # and prediction books price in decimal first and round
+                    # to American, so the reported value carries more
+                    # precision than the conversion back.
+                    reported_decimal = outcome.get("price_decimal")
+                    if isinstance(reported_decimal, (int, float)) and not isinstance(
+                        reported_decimal, bool
+                    ):
+                        reported_value = float(reported_decimal)
+                        if math.isfinite(reported_value) and reported_value > 1:
+                            decimal_odds = reported_value
 
                     player_id = None
                     player_name = None

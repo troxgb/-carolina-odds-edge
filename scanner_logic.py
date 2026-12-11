@@ -54,8 +54,9 @@ def _quote_fee_fraction(quote: dict[str, Any], config=CONFIG) -> float:
     When ``includeFees=true``, PropLine reports ``price_after_fees`` and the
     parser stores it as ``odds_decimal_net``. Deriving the fee fraction from
     the gross/net pair means the feed's own net price wins and ``book_fee_pct``
-    is only consulted for books that do not report one. That keeps a 2% ProphetX
-    or 3% Novig fee from being applied twice.
+    is only consulted for books that do not report one. That keeps a ProphetX
+    winnings fee from being applied twice (Novig's pregame fallback fee is 0;
+    its net price comes from the feed's own report).
     """
     sportsbook = str(quote.get("sportsbook") or "")
     gross = quote.get("odds_decimal")

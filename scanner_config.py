@@ -276,6 +276,8 @@ class ScannerConfig:
                 "player_tackles_assists",
                 "player_solo_tackles",
                 "player_sacks",
+                "player_pass_rush_yds",
+                "player_extra_points_made",
             ),
         ),
         (
@@ -287,6 +289,7 @@ class ScannerConfig:
                 "player_pass_tds",
                 "player_longest_completion",
                 "player_rush_longest",
+                "player_receptions",
             ),
         ),
         (
@@ -298,6 +301,7 @@ class ScannerConfig:
                 "player_blocked_shots",
                 "player_power_play_points",
                 "goalie_saves",
+                "player_goals",
             ),
         ),
     )

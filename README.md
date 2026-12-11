@@ -27,9 +27,11 @@ NBA `player_blocks_steals`); for NFL/NCAAF it asks for `player_pass_yds`,
 `player_rush_yds`, and `player_reception_yds` (plus passing
 attempts/completions/interceptions/touchdowns, rushing attempts, and
 rushing+receiving yards for NFL, plus longest reception/completion/rush, field
-goals made, kicking points, tackles+assists, solo tackles, and sacks for NFL);
+goals made, kicking points, tackles+assists, solo tackles, and sacks for NFL,
+pass+rush yards and extra points made for NFL, and receptions for NCAAF);
 for NHL it asks for `player_shots_on_goal`, `player_assists`, `player_points`,
-`player_blocked_shots`, `player_power_play_points`, and `goalie_saves`.
+`player_blocked_shots`, `player_power_play_points`, `goalie_saves`, and
+`player_goals`.
 YES-only and milestone markets (anytime TD, first TD, 2+/3+ TD, double-double,
 triple-double, first basket, etc.) are deliberately excluded because the engine
 only prices true two-sided Over/Under markets.

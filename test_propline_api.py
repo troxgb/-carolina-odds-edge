@@ -925,6 +925,55 @@ class PropLineApiTests(unittest.TestCase):
             {quote["sportsbook"] for quote in quotes}, {"Elabet"}
         )
 
+    def test_parser_prefers_reported_price_decimal(self):
+        events = [
+            {
+                "id": "event-price-decimal",
+                "home_team": "Home",
+                "away_team": "Away",
+                "bookmakers": [
+                    {
+                        "key": "prophetx",
+                        "markets": [
+                            {
+                                "key": "player_points",
+                                "line_type": "main",
+                                "outcomes": [
+                                    {
+                                        "name": "Over",
+                                        "description": "Player One",
+                                        "player_id": "p1",
+                                        "price": 144,
+                                        "price_decimal": 2.439024,
+                                        "point": 5.5,
+                                    },
+                                    {
+                                        "name": "Under",
+                                        "description": "Player One",
+                                        "player_id": "p1",
+                                        "price": -151,
+                                        "point": 5.5,
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            }
+        ]
+
+        quotes = parse_odds_payload(events, "NBA")
+
+        over = [quote for quote in quotes if quote["selection"] == "Over"]
+        self.assertEqual(len(over), 1)
+        self.assertAlmostEqual(over[0]["odds_decimal"], 2.439024, places=6)
+        self.assertEqual(over[0]["odds_american"], 144)
+        under = [quote for quote in quotes if quote["selection"] == "Under"]
+        self.assertEqual(len(under), 1)
+        # Without a reported decimal the parser falls back to the
+        # American-to-decimal conversion.
+        self.assertAlmostEqual(under[0]["odds_decimal"], 1 + 100 / 151, places=6)
+
     def test_parser_includes_pinnacle_without_mixing_three_way_books(self):
         events = [
             {
@@ -1262,13 +1311,20 @@ class PropLineApiTests(unittest.TestCase):
             "player_rush_reception_yds,player_reception_longest,"
             "player_field_goals_made,player_kicking_points,"
             "player_longest_completion,player_rush_longest,"
-            "player_tackles_assists,player_solo_tackles,player_sacks",
+            "player_tackles_assists,player_solo_tackles,player_sacks,"
+            "player_pass_rush_yds,player_extra_points_made",
         )
         self.assertEqual(
             sport_markets("NCAAF"),
             "h2h,spreads,totals,player_pass_yds,player_rush_yds,"
             "player_reception_yds,player_pass_tds,player_longest_completion,"
-            "player_rush_longest",
+            "player_rush_longest,player_receptions",
+        )
+        self.assertEqual(
+            sport_markets("NHL"),
+            "h2h,spreads,totals,player_shots_on_goal,player_assists,"
+            "player_points,player_blocked_shots,player_power_play_points,"
+            "goalie_saves,player_goals",
         )
         # Non-prop sports keep the original three markets.
         self.assertEqual(sport_markets("MLB"), "h2h,spreads,totals")
