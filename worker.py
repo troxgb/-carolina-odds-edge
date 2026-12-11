@@ -1442,11 +1442,11 @@ def format_telegram_alert(opp: dict[str, Any]) -> str:
     # Base odds string (american only, via _short_odds).
     odds_str = _escaped(_short_odds(odds_american, odds_decimal))
     # For novig and prophetx, append the decimal price in parentheses
-    # so readers see the implied American equivalent alongside the decimal.
+    # (e.g. +170 → (2.70)) so readers see the implied decimal alongside
+    # the american price.
     if sportsbook in ("novig", "prophetx") and odds_decimal is not None:
         try:
-            dec_amer = decimal_to_american(float(odds_decimal))
-            odds_str = f"{odds_str} ({dec_amer:+d})"
+            odds_str = f"{odds_str} ({float(odds_decimal):.2f})"
         except Exception:
             pass
     sportsbook = _escaped(sportsbook_raw)
