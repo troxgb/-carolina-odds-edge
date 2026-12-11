@@ -20,13 +20,19 @@ flag off restores alternate lines but needs far more than the 1 GB VPS this runs
 on. Player-prop rows are additionally limited to the markets configured in
 `player_prop_markets_by_sport`.
 For NBA/NCAAB the same request also asks for `player_points`, `player_rebounds`,
-and `player_assists` (plus `player_threes`, and for NBA the
+and `player_assists` (plus `player_threes`, the
 `player_points_rebounds_assists` / `points+assists` / `points+rebounds` /
-`rebounds+assists` combos); for NFL/NCAAF it asks for `player_pass_yds`,
+`rebounds+assists` combos, plus `player_steals` and `player_blocks` — and for
+NBA `player_blocks_steals`); for NFL/NCAAF it asks for `player_pass_yds`,
 `player_rush_yds`, and `player_reception_yds` (plus passing
-attempts/completions/interceptions, rushing attempts, and rushing+receiving
-yards for NFL); for NHL it asks for `player_shots_on_goal`, `player_assists`,
-`player_points`, `player_blocked_shots`, and `player_power_play_points`.
+attempts/completions/interceptions/touchdowns, rushing attempts, and
+rushing+receiving yards for NFL, plus longest reception/completion/rush, field
+goals made, kicking points, tackles+assists, solo tackles, and sacks for NFL);
+for NHL it asks for `player_shots_on_goal`, `player_assists`, `player_points`,
+`player_blocked_shots`, `player_power_play_points`, and `goalie_saves`.
+YES-only and milestone markets (anytime TD, first TD, 2+/3+ TD, double-double,
+triple-double, first basket, etc.) are deliberately excluded because the engine
+only prices true two-sided Over/Under markets.
 Two-sided main-line props are de-vigged into a sharp-weighted consensus and
 evaluated by the prop +EV engine, and they also feed the prop arbitrage check.
 Props never receive a Pinnacle mainline +EV evaluation and are never written to
@@ -44,9 +50,11 @@ Each sport is fetched in its own HTTPS session, one sport at a time
 memory. Direct PropLine connections use the host's IPv4 address because
 the local IPv6 route was observed to fail TLS intermittently; hostname and
 certificate validation remain enabled. Transient TLS handshake failures are
-retried up to four times with exponential backoff, and connect/read timeouts
-are retried once. A failed sport does not prevent the remaining sports from
-being attempted.
+retried up to four times with exponential backoff. Read timeouts are **not**
+retried by default: a full NBA/NFL bulk response is 30-60 MB and can take 20s+
+to assemble server-side, so the client waits 30s once instead of killing the
+response at 10s and re-downloading it. A failed sport does not prevent the
+remaining sports from being attempted.
 
 ### Scan timing
 
@@ -139,13 +147,18 @@ within the sports the planner already deemed affordable.
 books report it (Novig, ProphetX, Pinnacle); the five sportsbooks do not, so
 the `$25` / `$100` NCAAB minimum-liquidity floor cannot gate them. PropLine's
 `depth` levels sit *beyond* the quoted price and are returned only for
-ProphetX; enabling `include_depth` costs about 1.7% of a full NBA response and
-no extra quota.
+exchange books. `include_depth` is **off by default in the worker**: requesting
+depth makes PropLine assemble order-book ladders on every call, which measured
+~1.5s -> ~10s on a small game-line request and ~4s -> 20-32s on a full NBA
+request (with gateway 504s), while adding only a few percent to the payload.
+The worker's alerts never need those extra levels: top-level `liquidity`
+still drives stake caps and exchange capacity, and prop arbitrage uses only the
+top level.
 
 For every row the scanner therefore reports two prices: the quoted price used
 for the headline EV and eligibility, and the average price fillable for a
 `$100` probe stake (`odds_decimal_executable` / `executable_ev_pct`). The top
-`liquidity` fills first, then each published depth level; size beyond the last
+`liquidity` fills first, then any published depth level; size beyond the last
 level is valued at the worst published level and flagged as unmodelled. Alert
 selection and ranking use executable EV, so a thin book cannot outrank a deeper
 one on a price that cannot be filled. Nothing is newly dropped on liquidity
@@ -311,9 +324,9 @@ $10.00 in profit.
 
 - Free-tier PropLine enrichments (opt-in via `CONFIG.include_depth`,
   `include_book_ids`, `include_links`) can attach order-book depth, native book
-  ids, and bet links without extra quota. Depth is available for ProphetX among
-  our approved books and feeds the arbitrage evaluator's execution-mode
-  classification.
+  ids, and bet links without extra quota. Depth is off in the worker because
+  assembling it server-side is the main cause of slow scans and timeouts; turn
+  it on for a manual app scan when you want multi-level exchange depth.
 - Totals are grouped by line, period, and team. A game total is never compared
   with either team's total; team-total rows show the team in the market label.
 - Duplicate market generations use the newest `last_update`. Outcomes whose

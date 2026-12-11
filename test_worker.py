@@ -327,7 +327,7 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("expired", cleaned)
         self.assertNotIn("malformed", cleaned)
 
-    def test_format_telegram_alert_contains_required_fields_and_caps_at_300(self):
+    def test_format_telegram_alert_is_concise_and_caps_at_300(self):
         opp = {
             "sport": "NBA",
             "matchup": "Boston Celtics vs Dallas Mavericks",
@@ -338,21 +338,21 @@ class WorkerTests(unittest.TestCase):
             "odds_decimal": 1.91,
             "sportsbook": "DraftKings",
             "fair_probability": 0.55,
-            "ev_pct": 5.05,
+            "ev_pct": 5.2,
             "kelly_stake": 500.0,  # Exceeds $300 cap -> should be capped at $300 (30u)
         }
         text = format_telegram_alert(opp)
-        self.assertIn("Sport:</b> NBA", text)
-        self.assertIn("Matchup:</b> Boston Celtics vs Dallas Mavericks", text)
-        self.assertIn("Bet / Line:</b> Boston Celtics -4.5 (Spread)", text)
-        self.assertIn("Odds:</b> -110 (1.91)", text)
-        self.assertIn("Sportsbook:</b> DraftKings", text)
-        self.assertIn("Fair Odds:</b>", text)
-        self.assertIn("EV%:</b> +5.05%", text)
-        self.assertIn("Recommended Stake:</b> 30u <i>(1u = 1% of bankroll)</i>", text)
+        self.assertIn("+EV Mainline", text)
+        self.assertIn("🏀 <b>NBA</b> · Boston Celtics vs Dallas Mavericks", text)
+        self.assertIn("🎯 Boston Celtics -4.5 (Spread)", text)
+        self.assertIn("💰 <b>DraftKings</b> -110 · <b>+5.2% EV</b>", text)
+        self.assertIn("💵 <b>30u</b>", text)
         self.assertNotIn("($300.00)", text)
+        # The old verbose fields are gone.
+        self.assertNotIn("Fair Odds", text)
+        self.assertNotIn("Recommended Stake", text)
 
-    def test_alert_shows_executable_price_when_depth_moves_it(self):
+    def test_verify_flag_shows_compact_marker(self):
         opp = {
             "sport": "NBA",
             "matchup": "Boston Celtics vs Dallas Mavericks",
@@ -367,11 +367,11 @@ class WorkerTests(unittest.TestCase):
             "fair_probability": 0.50,
             "ev_pct": 3.50,
             "kelly_stake": 10.0,
+            "flags": "verify",
         }
         text = format_telegram_alert(opp)
-        self.assertIn(
-            "Executable Odds:</b> +129 at $100 (EV +3.10%), top $153", text
-        )
+        self.assertIn("⚠️ verify", text)
+        self.assertNotIn("Executable Odds", text)
 
     def test_ev_rank_prefers_executable_ev(self):
         self.assertEqual(
@@ -380,7 +380,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(_ev_rank({"ev_pct": 6.0}), 6.0)
         self.assertEqual(_ev_rank({"ev_pct": None, "executable_ev_pct": 2.0}), 2.0)
 
-    def test_prop_alert_shows_consensus_and_post_fee_context(self):
+    def test_prop_alert_is_concise(self):
         opp = {
             "sport": "NBA",
             "matchup": "Boston Celtics vs Dallas Mavericks",
@@ -402,10 +402,11 @@ class WorkerTests(unittest.TestCase):
             "flags": "prop-consensus, post-fee, soft-book",
         }
         text = format_telegram_alert(opp)
-        self.assertIn("+EV Player Prop", text)
-        self.assertIn("Consensus:</b> 3 books: Pinnacle, Draftkings, Fanduel", text)
-        self.assertIn("soft-weighted", text)
-        self.assertIn("post-fee price", text)
+        self.assertIn("+EV Prop", text)
+        self.assertIn("🏀 <b>NBA</b> · Boston Celtics vs Dallas Mavericks", text)
+        self.assertIn("🎯 Jayson Tatum — Over 24.5 Points", text)
+        self.assertIn("💰 <b>FanDuel</b> +120 · <b>+4.2% EV</b>", text)
+        self.assertNotIn("Consensus:", text)
 
     def test_alert_lists_required_min_bet(self):
         opp = {
@@ -422,7 +423,7 @@ class WorkerTests(unittest.TestCase):
             "required_stake": 42.5,
         }
         text = format_telegram_alert(opp)
-        self.assertIn("Min Bet:</b> $42.50", text)
+        self.assertIn("min $42.50", text)
 
     def test_exchange_capacity_uses_buffer_and_requires_liquidity(self):
         self.assertTrue(is_p2p_exchange({"bookmaker_key": "prophetx"}))
@@ -545,7 +546,7 @@ class WorkerTests(unittest.TestCase):
             "market": "Moneyline",
             "total_stake": 500.0,
             "profit": 12.25,
-            "roi_pct": 2.45,
+            "roi_pct": 2.4,
             "locked_payout": 512.25,
             "legs": [
                 {
@@ -567,16 +568,15 @@ class WorkerTests(unittest.TestCase):
             ],
         }
         text = format_telegram_arbitrage_alert(arb)
-        self.assertIn("Arbitrage Opportunity (Guaranteed Profit)", text)
-        self.assertIn("Sport:</b> NBA", text)
-        self.assertIn("Total Stake:</b> $500", text)
-        self.assertIn("max $300 per bet", text)
-        self.assertIn("Guaranteed Profit:</b> +$12.25 (ROI: +2.45%)", text)
-        self.assertIn("Lakers</b> at <b>FanDuel", text)
-        self.assertIn("Stake: <b>$238</b>", text)
-        self.assertIn("Warriors</b> at <b>DraftKings", text)
-        self.assertIn("Stake: <b>$262</b>", text)
-        self.assertNotIn("Meets minimum", text)
+        self.assertIn("⚡ <b>ARB</b>", text)
+        self.assertIn("🏀 <b>NBA</b> · Lakers vs Warriors", text)
+        self.assertIn("🎯 Moneyline", text)
+        self.assertIn("+$12.25 (+2.4% ROI)", text)
+        self.assertIn("$500 staked", text)
+        self.assertIn("1️⃣ Lakers · FanDuel +115 · $238", text)
+        self.assertIn("2️⃣ Warriors · DraftKings -105 · $262", text)
+        self.assertNotIn("Locked Payout", text)
+        self.assertNotIn("Leg 1:", text)
 
     def test_send_telegram_message_success_and_failure(self):
         with patch("worker._new_telegram_session") as mock_session_factory:

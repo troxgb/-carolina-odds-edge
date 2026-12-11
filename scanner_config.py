@@ -29,10 +29,15 @@ class ScannerConfig:
     # "main" lines cut a scan from 4 minutes to ~15 seconds on the 1 GB VPS.
     # Set to False to also scan alternate lines (needs a much larger host).
     main_lines_only: bool = True
-    # Order-book depth is required to model the average price a bet can
-    # actually fill at. PropLine returns it only for exchange books; on a full
-    # NBA response it adds ~1.7% to the payload (no extra quota).
-    include_depth: bool = True
+    # Order-book depth lets the app model the average fill price beyond the
+    # top quote, but PropLine assembles it from exchange order books on every
+    # request: measured on the VPS it took a tiny game-line call from ~1.5s to
+    # ~10s and a full NBA call from ~4s to 20-32s (with gateway 504s). The cron
+    # worker's alert paths do not need the extra levels: top-level `liquidity`
+    # still drives stake caps and exchange capacity, and prop arbitrage only
+    # uses that top level. Keep False for the worker; turn on for the app if
+    # you want multi-level depth on a manual scan.
+    include_depth: bool = False
     # Size used when measuring executable EV. PropLine's top-level `liquidity`
     # is the amount available at the quoted price, and `depth` holds the next
     # levels; a bet larger than the top level fills some of it at worse odds.
@@ -73,8 +78,12 @@ class ScannerConfig:
         (3, 0.04),
         (7, 0.025),
     )
-    api_timeout_seconds: int = 10
-    api_timeout_retries: int = 1
+    # A full NBA/NFL bulk response is 30-60 MB and can take 20s+ to assemble
+    # server-side; a 10s client timeout killed slow-but-successful responses
+    # and then retried them, doubling load. One generous attempt is faster and
+    # cheaper than two short ones, and the server itself 504s around 30s.
+    api_timeout_seconds: int = 30
+    api_timeout_retries: int = 0
     tls_retries: int = 4
     api_max_workers: int = 1
     arbitrage_rounding_step: int = 10
@@ -213,6 +222,9 @@ class ScannerConfig:
                 "player_points_assists",
                 "player_points_rebounds",
                 "player_rebounds_assists",
+                "player_steals",
+                "player_blocks",
+                "player_blocks_steals",
             ),
         ),
         (
@@ -226,6 +238,10 @@ class ScannerConfig:
                 "player_rebounds",
                 "player_assists",
                 "player_threes",
+                "player_points_rebounds_assists",
+                "player_points_assists",
+                "player_points_rebounds",
+                "player_steals",
             ),
         ),
         (
@@ -241,11 +257,26 @@ class ScannerConfig:
                 "player_pass_interceptions",
                 "player_rush_attempts",
                 "player_rush_reception_yds",
+                "player_reception_longest",
+                "player_field_goals_made",
+                "player_kicking_points",
+                "player_longest_completion",
+                "player_rush_longest",
+                "player_tackles_assists",
+                "player_solo_tackles",
+                "player_sacks",
             ),
         ),
         (
             "football_ncaaf",
-            ("player_pass_yds", "player_rush_yds", "player_reception_yds"),
+            (
+                "player_pass_yds",
+                "player_rush_yds",
+                "player_reception_yds",
+                "player_pass_tds",
+                "player_longest_completion",
+                "player_rush_longest",
+            ),
         ),
         (
             "hockey_nhl",
@@ -255,6 +286,7 @@ class ScannerConfig:
                 "player_points",
                 "player_blocked_shots",
                 "player_power_play_points",
+                "goalie_saves",
             ),
         ),
     )

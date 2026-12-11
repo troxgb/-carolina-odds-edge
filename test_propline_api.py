@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
@@ -23,6 +24,7 @@ from propline_api import (
     select_api_keys,
     sport_markets,
 )
+from scanner_config import CONFIG
 
 
 class PropLineApiTests(unittest.TestCase):
@@ -893,7 +895,8 @@ class PropLineApiTests(unittest.TestCase):
                     "player_points,player_rebounds,player_assists,"
                     "player_threes,player_points_rebounds_assists,"
                     "player_points_assists,player_points_rebounds,"
-                    "player_rebounds_assists"
+                    "player_rebounds_assists,player_steals,player_blocks,"
+                    "player_blocks_steals"
                 ),
                 "bookmakers": ",".join(
                     [
@@ -903,7 +906,6 @@ class PropLineApiTests(unittest.TestCase):
                     ]
                 ),
                 "max_age": 60,
-                "includeDepth": "true",
                 "includeFees": "true",
             },
         )
@@ -960,6 +962,7 @@ class PropLineApiTests(unittest.TestCase):
         retry_session.get.return_value = response
 
         with (
+            patch("propline_api.CONFIG", replace(CONFIG, api_timeout_retries=1)),
             patch(
                 "propline_api.requests.Session",
                 side_effect=[initial_session, retry_session],
@@ -988,6 +991,7 @@ class PropLineApiTests(unittest.TestCase):
         )
 
         with (
+            patch("propline_api.CONFIG", replace(CONFIG, api_timeout_retries=1)),
             patch(
                 "propline_api.requests.Session",
                 side_effect=[initial_session, retry_session],
@@ -1001,6 +1005,19 @@ class PropLineApiTests(unittest.TestCase):
         self.assertIn("NCAAF", result["errors"][0])
         initial_session.close.assert_called_once()
         retry_session.close.assert_called_once()
+
+    def test_timeout_is_not_retried_by_default(self):
+        # A generous timeout with no retry avoids re-downloading a 30-60 MB
+        # payload that the server is still assembling; the old 10s timeout plus
+        # one retry doubled load and still failed on slow-but-good responses.
+        session = Mock()
+        session.get.side_effect = requests.exceptions.ReadTimeout("slow")
+        with patch("propline_api.requests.Session", return_value=session):
+            result = run_api(["NCAAF"], "live", "test-key")
+
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertIn("after 1 attempt(s)", result["errors"][0])
+        session.get.assert_called_once()
 
     def test_batch_continues_to_next_sport_after_tls_failure(self):
         response = Mock()
@@ -1093,12 +1110,14 @@ class PropLineApiTests(unittest.TestCase):
             sport_markets("NBA"),
             "h2h,spreads,totals,player_points,player_rebounds,player_assists,"
             "player_threes,player_points_rebounds_assists,player_points_assists,"
-            "player_points_rebounds,player_rebounds_assists",
+            "player_points_rebounds,player_rebounds_assists,player_steals,"
+            "player_blocks,player_blocks_steals",
         )
         self.assertEqual(
             sport_markets("NCAAB"),
             "h2h,spreads,totals,player_points,player_rebounds,player_assists,"
-            "player_threes",
+            "player_threes,player_points_rebounds_assists,player_points_assists,"
+            "player_points_rebounds,player_steals",
         )
         self.assertEqual(
             sport_markets("NFL"),
@@ -1106,12 +1125,16 @@ class PropLineApiTests(unittest.TestCase):
             "player_reception_yds,player_pass_tds,player_receptions,"
             "player_pass_completions,player_pass_attempts,"
             "player_pass_interceptions,player_rush_attempts,"
-            "player_rush_reception_yds",
+            "player_rush_reception_yds,player_reception_longest,"
+            "player_field_goals_made,player_kicking_points,"
+            "player_longest_completion,player_rush_longest,"
+            "player_tackles_assists,player_solo_tackles,player_sacks",
         )
         self.assertEqual(
             sport_markets("NCAAF"),
             "h2h,spreads,totals,player_pass_yds,player_rush_yds,"
-            "player_reception_yds",
+            "player_reception_yds,player_pass_tds,player_longest_completion,"
+            "player_rush_longest",
         )
         # Non-prop sports keep the original three markets.
         self.assertEqual(sport_markets("MLB"), "h2h,spreads,totals")

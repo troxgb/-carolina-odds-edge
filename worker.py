@@ -53,6 +53,7 @@ from ev_engine import (
     decimal_to_american,
 )
 from propline_api import (
+    PLAYER_PROP_LABELS,
     SPORT_CONFIG,
     fetch_freshness,
     fetch_injuries,
@@ -1319,92 +1320,55 @@ def _format_point(value: Any, signed: bool = False) -> str:
     return f"{number:+g}" if signed else f"{number:g}"
 
 
+def _short_odds(odds_american: Any, odds_decimal: Any) -> str:
+    """American price only, for the condensed alert layout."""
+    if odds_american is not None:
+        try:
+            return f"{int(odds_american):+d}"
+        except (ValueError, TypeError):
+            return str(odds_american)
+    if odds_decimal is not None:
+        try:
+            return f"{decimal_to_american(float(odds_decimal)):+d}"
+        except Exception:
+            pass
+    return "N/A"
+
+
 def _escaped(value: Any) -> str:
     """Escape user/feed text for Telegram HTML parse mode."""
     return html.escape(str(value if value is not None else ""), quote=True)
 
 
-def format_telegram_alert(opp: dict[str, Any]) -> str:
-    """Format a +EV opportunity for Telegram HTML."""
-    sport = _escaped(opp.get("sport") or "Unknown")
-    matchup = _escaped(opp.get("matchup") or "Unknown Matchup")
-    selection = _escaped(opp.get("selection") or "")
-    market_raw = str(opp.get("market") or opp.get("market_key") or "")
-    line = opp.get("line") if opp.get("line") is not None else opp.get("point")
-    player_name = str(opp.get("player_name") or "").strip()
+_SPORT_EMOJIS = {
+    "NBA": "🏀",
+    "WNBA": "🏀",
+    "NCAAB": "🏀",
+    "NFL": "🏈",
+    "NCAAF": "🏈",
+    "NHL": "🏒",
+    "MLB": "⚾",
+    "UFC": "🥊",
+    "MMA": "🥊",
+    "MLS": "⚽",
+}
+_ORDINAL_EMOJIS = {1: "1️⃣", 2: "2️⃣", 3: "3️⃣", 4: "4️⃣"}
 
-    if "team" in market_raw.lower():
-        market_label = f"{opp.get('team', '')} Team Total".strip()
-    elif "spread" in market_raw.lower():
-        market_label = "Spread"
-    elif "total" in market_raw.lower():
-        market_label = "Total"
-    elif "h2h" in market_raw.lower() or "moneyline" in market_raw.lower():
-        market_label = "Moneyline"
-    else:
-        market_label = market_raw
 
-    market_label = _escaped(market_label)
-    if line is not None:
-        line_text = _format_point(line, signed="spread" in market_raw.lower())
-        player_prefix = f"{_escaped(player_name)} " if player_name else ""
-        bet_line = f"{player_prefix}{selection} {line_text} ({market_label})"
-    else:
-        player_prefix = f"{_escaped(player_name)} " if player_name else ""
-        bet_line = (
-            f"{player_prefix}{selection} ({market_label})"
-            if market_label
-            else f"{player_prefix}{selection}"
-        )
+def _sport_emoji(sport: Any) -> str:
+    return _SPORT_EMOJIS.get(str(sport or "").strip().upper(), "🏅")
 
-    odds_str = _format_american(opp.get("odds_american"), opp.get("odds_decimal"))
-    sportsbook = _escaped(opp.get("sportsbook") or "Unknown")
 
-    flags_text = str(opp.get("flags") or "")
-    prop = is_player_prop_quote(opp)
-    prop_line = ""
-    if prop:
-        book_count = opp.get("consensus_book_count")
-        books = opp.get("consensus_books") or []
-        books_text = ", ".join(str(book).title() for book in books)
-        detail = f"{book_count} books" if book_count else "multi-book"
-        if books_text:
-            detail += f": {books_text}"
-        tier = "sharp" if "sharp-book" in flags_text else "soft"
-        prop_line = f"\n🧮 <b>Consensus:</b> {_escaped(detail)} ({tier}-weighted)"
-        if "post-fee" in flags_text:
-            prop_line += " · <b>post-fee price</b>"
+def _short_prop_label(opp: dict[str, Any]) -> str:
+    key = str(opp.get("market_key") or "").split(":", 1)[0].casefold()
+    label = PLAYER_PROP_LABELS.get(key) or str(opp.get("market") or "")
+    return label.replace("Player ", "").strip()
 
-    fair_str = "N/A"
-    fair_prob = opp.get("fair_probability")
-    if fair_prob is not None:
-        try:
-            fp = float(fair_prob)
-            if 0 < fp < 1:
-                fair_dec = 1.0 / fp
-                fair_am = decimal_to_american(fair_dec)
-                fair_str = f"{fair_am:+d} ({fair_dec:.2f}) [Fair Prob: {fp * 100:.1f}%]"
-        except Exception:
-            pass
 
-    ev_pct = float(opp.get("ev_pct", 0.0))
-    exec_line = ""
-    exec_dec = opp.get("odds_decimal_executable")
-    quoted_dec = opp.get("odds_decimal")
-    try:
-        if exec_dec and quoted_dec and float(exec_dec) < float(quoted_dec) - 1e-9:
-            exec_am = decimal_to_american(float(exec_dec))
-            exec_ev = float(opp.get("executable_ev_pct", 0.0))
-            detail = (
-                f"{exec_am:+d} at ${CONFIG.executable_odds_probe_stake:.0f} "
-                f"(EV +{exec_ev:.2f}%)"
-            )
-            liquidity = opp.get("liquidity")
-            if isinstance(liquidity, (int, float)) and not isinstance(liquidity, bool):
-                detail += f", top ${float(liquidity):,.0f}"
-            exec_line = f"\n📉 <b>Executable Odds:</b> {_escaped(detail)}"
-    except (TypeError, ValueError, ZeroDivisionError):
-        pass
+def _alert_stake_text(opp: dict[str, Any]) -> str:
+    """Recommended stake in units, or a compact verify marker."""
+    if "verify" in str(opp.get("flags") or ""):
+        return "⚠️ verify"
     raw_stake = opp.get("kelly_stake")
     if raw_stake is None and opp.get("fair_probability") and opp.get("odds_decimal"):
         try:
@@ -1412,61 +1376,84 @@ def format_telegram_alert(opp: dict[str, Any]) -> str:
 
             quote_fraction = opp.get("kelly_fraction", CONFIG.kelly_fraction)
             net_decimal = float(opp.get("odds_decimal_net", opp["odds_decimal"]))
-            kelly_value = calculate_kelly(
+            raw_stake = calculate_kelly(
                 CONFIG.bankroll,
                 float(opp["fair_probability"]),
                 net_decimal,
                 quote_fraction,
             )
-            raw_stake = min(
-                float(kelly_value), CONFIG.bankroll * CONFIG.max_bet_pct
-            )
+            raw_stake = min(float(raw_stake), CONFIG.bankroll * CONFIG.max_bet_pct)
         except Exception:
             raw_stake = 0.0
-
     stake = min(float(raw_stake or 0.0), MAX_SINGLE_BET)
-    units_str = format_kelly_units(stake)
-    if opp.get("flags") and "verify" in str(opp.get("flags")):
-        stake_text = "0u <i>(Flagged for verification)</i>"
-    elif stake > 0:
-        stake_text = f"{units_str} <i>(1u = 1% of bankroll)</i>"
-    else:
-        stake_text = "0u <i>(1u = 1% of bankroll)</i>"
+    return format_kelly_units(stake)
 
-    min_bet_line = ""
+
+def format_telegram_alert(opp: dict[str, Any]) -> str:
+    """Format a +EV opportunity for Telegram HTML (concise, scannable)."""
+    sport = _escaped(opp.get("sport") or "Unknown")
+    matchup = _escaped(opp.get("matchup") or "Unknown Matchup")
+    selection = _escaped(opp.get("selection") or "")
+    market_raw = str(opp.get("market") or opp.get("market_key") or "")
+    line = opp.get("line") if opp.get("line") is not None else opp.get("point")
+    player_name = str(opp.get("player_name") or "").strip()
+    prop = is_player_prop_quote(opp)
+
+    if prop:
+        label = _escaped(_short_prop_label(opp))
+        parts = []
+        if player_name:
+            parts.append(f"{_escaped(player_name)} — {selection}")
+        else:
+            parts.append(selection)
+        if line is not None:
+            parts.append(_format_point(line))
+        if label:
+            parts.append(label)
+        bet_line = " ".join(part for part in parts if part)
+    else:
+        if "team" in market_raw.lower():
+            market_label = f"{opp.get('team', '')} Team Total".strip()
+        elif "spread" in market_raw.lower():
+            market_label = "Spread"
+        elif "total" in market_raw.lower():
+            market_label = "Total"
+        elif "h2h" in market_raw.lower() or "moneyline" in market_raw.lower():
+            market_label = "Moneyline"
+        else:
+            market_label = market_raw
+        market_label = _escaped(market_label)
+        player_prefix = f"{_escaped(player_name)} " if player_name else ""
+        if line is not None:
+            line_text = _format_point(line, signed="spread" in market_raw.lower())
+            bet_line = f"{player_prefix}{selection} {line_text} ({market_label})"
+        else:
+            bet_line = (
+                f"{player_prefix}{selection} ({market_label})"
+                if market_label
+                else f"{player_prefix}{selection}"
+            )
+
+    odds_str = _escaped(_short_odds(opp.get("odds_american"), opp.get("odds_decimal")))
+    sportsbook = _escaped(opp.get("sportsbook") or "Unknown")
+    ev_pct = float(opp.get("ev_pct", 0.0))
+    header = "🚨 <b>+EV Prop</b>" if prop else "🚨 <b>+EV Mainline</b>"
+
+    stake_line = f"💵 <b>{_alert_stake_text(opp)}</b>"
     required = _finite_positive(
         opp.get("min_bet_amount")
         if opp.get("min_bet_amount") is not None
         else opp.get("required_stake")
     )
     if required is not None:
-        min_bet_line = (
-            f"\n🔻 <b>Min Bet:</b> ${required:,.2f} "
-            "<i>(Kelly requirement, net of exchange fees)</i>"
-        )
+        stake_line += f" · min ${required:,.2f}"
 
-    header = (
-        "🚨 <b>+EV Player Prop</b> 🚨"
-        if prop
-        else "🚨 <b>+EV Bet Opportunity</b> 🚨"
-    )
-    window_label = str(opp.get("alert_window") or "").strip()
-    window_line = (
-        f"\n🕒 <b>Window:</b> {_escaped(window_label)} "
-        "<i>(high line movement)</i>"
-        if window_label
-        else ""
-    )
     return (
         f"{header}\n\n"
-        f"🏆 <b>Sport:</b> {sport}{window_line}\n"
-        f"⚔️ <b>Matchup:</b> {matchup}\n"
-        f"🎯 <b>Bet / Line:</b> {bet_line}\n"
-        f"💰 <b>Odds:</b> {_escaped(odds_str)}{exec_line}\n"
-        f"🏢 <b>Sportsbook:</b> {sportsbook}{prop_line}\n"
-        f"⚖️ <b>Fair Odds:</b> {_escaped(fair_str)}\n"
-        f"📈 <b>EV%:</b> +{ev_pct:.2f}%{min_bet_line}\n"
-        f"💵 <b>Recommended Stake:</b> {stake_text}"
+        f"{_sport_emoji(opp.get('sport'))} <b>{sport}</b> · {matchup}\n"
+        f"🎯 {bet_line}\n"
+        f"💰 <b>{sportsbook}</b> {odds_str} · <b>+{ev_pct:.1f}% EV</b>\n"
+        f"{stake_line}"
     )
 
 
@@ -1487,58 +1474,34 @@ def _arb_leg_display(leg: dict[str, Any], arb: dict[str, Any]) -> str:
 
 
 def format_telegram_arbitrage_alert(arb: dict[str, Any]) -> str:
-    """Format an arbitrage opportunity for Telegram HTML."""
-    sport = _escaped(arb.get("sport") or "Unknown")
+    """Format an arbitrage opportunity for Telegram HTML (concise)."""
+    sport = str(arb.get("sport") or "Unknown")
     matchup = _escaped(arb.get("matchup") or "Unknown Matchup")
-    market = _escaped(arb.get("market") or "")
-    player_name = str(arb.get("player_name") or "").strip()
-    if player_name and market:
-        market = f"{_escaped(player_name)} · {market}"
+    market = str(arb.get("market") or "")
+    market_line = f"🎯 {_escaped(market)}\n" if market else ""
     total_stake = float(arb.get("total_stake", 0.0))
     profit = float(arb.get("profit", 0.0))
     roi_pct = float(arb.get("roi_pct", 0.0))
-    locked_payout = float(arb.get("locked_payout", total_stake + profit))
     legs_html = []
     for index, leg in enumerate(arb.get("legs", []), start=1):
         book = _escaped(leg.get("sportsbook") or "")
         bet_display = _arb_leg_display(leg, arb)
         stake = float(leg.get("stake", 0.0))
-        payout = float(leg.get("payout", 0.0))
-        odds_str = _format_american(
-            leg.get("odds_american"), leg.get("odds_decimal")
+        odds_str = _escaped(
+            _short_odds(leg.get("odds_american"), leg.get("odds_decimal"))
         )
-        net_note = ""
-        quoted_decimal = leg.get("odds_decimal_quoted")
-        net_decimal = leg.get("odds_decimal")
-        if quoted_decimal is not None and net_decimal is not None:
-            try:
-                if float(quoted_decimal) - float(net_decimal) > 1e-9:
-                    net_note = " <i>(net of exchange fee)</i>"
-            except (TypeError, ValueError):
-                pass
-        liquidity = leg.get("liquidity")
-        liquidity_text = ""
-        if isinstance(liquidity, (int, float)) and not isinstance(liquidity, bool):
-            liquidity_text = f"\n• Liquidity: ${float(liquidity):,.2f}"
-
+        badge = _ORDINAL_EMOJIS.get(index, f"{index}.")
         legs_html.append(
-            f"<b>Leg {index}:</b>\n"
-            f"• Bet: <b>{bet_display}</b> at <b>{book}</b>\n"
-            f"• Odds: {_escaped(odds_str)}{net_note}\n"
-            f"• Stake: <b>${stake:,.0f}</b> (Payout: ${payout:,.2f})"
-            f"{liquidity_text}"
+            f"{badge} {bet_display} · {book} {odds_str} · ${stake:,.0f}"
         )
 
-    legs_text = "\n\n".join(legs_html)
+    legs_text = "\n".join(legs_html)
 
     return (
-        f"⚡ <b>Arbitrage Opportunity (Guaranteed Profit)</b> ⚡\n\n"
-        f"🏆 <b>Sport:</b> {sport}\n"
-        f"⚔️ <b>Matchup:</b> {matchup}\n"
-        f"🎯 <b>Market:</b> {market}\n"
-        f"💰 <b>Total Stake:</b> ${total_stake:,.0f} (max $300 per bet)\n"
-        f"💵 <b>Guaranteed Profit:</b> +${profit:.2f} (ROI: +{roi_pct:.2f}%)\n"
-        f"🔒 <b>Locked Payout:</b> ${locked_payout:,.2f}\n\n"
+        f"⚡ <b>ARB</b>\n\n"
+        f"{_sport_emoji(sport)} <b>{_escaped(sport)}</b> · {matchup}\n"
+        f"{market_line}"
+        f"💵 <b>+${profit:,.2f} (+{roi_pct:.1f}% ROI)</b> · ${total_stake:,.0f} staked\n\n"
         f"{legs_text}"
     )
 
@@ -1577,10 +1540,9 @@ def format_welcome_guide(greeting_name: str | None = None) -> str:
         f"If betting stops being fun, call 1-800-GAMBLER (24/7, free, confidential).\n\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"📖 <b>How to Read Alerts:</b>\n"
-        f"1. <b>Bet / Line:</b> The exact wager to select (Spread, Total, Moneyline).\n"
-        f"2. <b>Sportsbook:</b> The app offering the mispriced line (DraftKings, FanDuel, etc.).\n"
-        f"3. <b>Odds:</b> The price to take. If the odds drop below the alert price, skip it.\n"
-        f"4. <b>Recommended Stake:</b> The exact unit size to place (e.g., 0.5u, 1u).\n\n"
+        f"1. <b>🎯 Bet / Line:</b> The exact wager to select (prop or mainline).\n"
+        f"2. <b>💰 Price:</b> The sportsbook and odds to take, plus the EV% edge.\n"
+        f"3. <b>💵 Stake:</b> The recommended unit size to place (e.g., 0.5u, 1u).\n\n"
         f"⚡ <b>Pro-Tip:</b> Lines move fast! When an alert drops, place your wager promptly before the sportsbook adjusts the price."
     )
 

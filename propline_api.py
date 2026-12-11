@@ -47,17 +47,31 @@ PLAYER_PROP_LABELS = {
     "player_points_assists": "Points + Assists",
     "player_points_rebounds": "Points + Rebounds",
     "player_rebounds_assists": "Rebounds + Assists",
+    "player_steals": "Player Steals",
+    "player_blocks": "Player Blocks",
+    "player_blocks_steals": "Blocks + Steals",
     "player_pass_yds": "Passing Yards",
     "player_pass_attempts": "Passing Attempts",
     "player_pass_completions": "Passing Completions",
     "player_pass_interceptions": "Interceptions Thrown",
+    "player_pass_tds": "Passing Touchdowns",
+    "player_receptions": "Receptions",
+    "player_reception_longest": "Longest Reception",
     "player_rush_yds": "Rushing Yards",
     "player_rush_attempts": "Rushing Attempts",
     "player_rush_reception_yds": "Rushing + Receiving Yards",
+    "player_rush_longest": "Longest Rush",
     "player_reception_yds": "Receiving Yards",
+    "player_longest_completion": "Longest Completion",
+    "player_field_goals_made": "Field Goals Made",
+    "player_kicking_points": "Kicking Points",
+    "player_tackles_assists": "Tackles + Assists",
+    "player_solo_tackles": "Solo Tackles",
+    "player_sacks": "Sacks",
     "player_shots_on_goal": "Shots on Goal",
     "player_blocked_shots": "Blocked Shots",
     "player_power_play_points": "Power Play Points",
+    "goalie_saves": "Goalie Saves",
 }
 
 _QUOTA_LOCK = threading.Lock()
@@ -1149,7 +1163,9 @@ def _run_api_with_key(
     # Budget each sport separately: one stalled request must not cancel the
     # sports queued behind it. The socket default timeout bounds the request
     # itself, so this only catches a thread that still will not finish.
-    per_sport_budget = CONFIG.api_timeout_seconds * 2 + 10
+    # With retries disabled, one attempt is bounded by the request timeout and
+    # a stalled thread is only cut off after that plus a small margin.
+    per_sport_budget = CONFIG.api_timeout_seconds + 5
     try:
         for future, sport in futures.items():
             try:
