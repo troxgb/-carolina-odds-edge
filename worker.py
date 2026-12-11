@@ -1171,14 +1171,15 @@ def _prop_player_identity(opp: dict[str, Any]) -> str:
 
 
 def build_alert_key(opp: dict[str, Any]) -> str:
-    """{game_id}_{market}_{selection}_{line}_{sportsbook}[_{player}]"""
+    """{game_id}_{market}_{selection}_{line}[_{player}] — sportsbook is
+    excluded from the dedup key so the same prop market cannot alert for
+    multiple books within the 48h history window."""
     game_id = str(opp.get("event_id") or opp.get("game_id") or "")
     market = str(opp.get("market") or opp.get("market_key") or "")
     selection = str(opp.get("selection") or "")
     line_val = opp.get("line") if opp.get("line") is not None else opp.get("point")
     line_str = str(line_val) if line_val is not None else "None"
-    sportsbook = str(opp.get("sportsbook") or "")
-    base = f"{game_id}_{market}_{selection}_{line_str}_{sportsbook}"
+    base = f"{game_id}_{market}_{selection}_{line_str}"
     player = _prop_player_identity(opp)
     return f"{base}_{player}" if player else base
 
@@ -1434,8 +1435,21 @@ def format_telegram_alert(opp: dict[str, Any]) -> str:
                 else f"{player_prefix}{selection}"
             )
 
-    odds_str = _escaped(_short_odds(opp.get("odds_american"), opp.get("odds_decimal")))
-    sportsbook = _escaped(opp.get("sportsbook") or "Unknown")
+    odds_american = opp.get("odds_american")
+    odds_decimal = opp.get("odds_decimal")
+    sportsbook_raw = str(opp.get("sportsbook") or "Unknown")
+    sportsbook = sportsbook_raw.strip().lower()
+    # Base odds string (american only, via _short_odds).
+    odds_str = _escaped(_short_odds(odds_american, odds_decimal))
+    # For novig and prophetx, append the decimal price in parentheses
+    # so readers see the implied American equivalent alongside the decimal.
+    if sportsbook in ("novig", "prophetx") and odds_decimal is not None:
+        try:
+            dec_amer = decimal_to_american(float(odds_decimal))
+            odds_str = f"{odds_str} ({dec_amer:+d})"
+        except Exception:
+            pass
+    sportsbook = _escaped(sportsbook_raw)
     ev_pct = float(opp.get("ev_pct", 0.0))
     header = "🚨 <b>+EV Prop</b>" if prop else "🚨 <b>+EV Mainline</b>"
 

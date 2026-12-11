@@ -173,7 +173,7 @@ class WorkerTests(unittest.TestCase):
         }
         self.assertEqual(
             build_alert_key(opp1),
-            "game-101_Spread -3.5_North Carolina_-3.5_DraftKings",
+            "game-101_Spread -3.5_North Carolina_-3.5",
         )
 
         opp2 = {
@@ -184,7 +184,7 @@ class WorkerTests(unittest.TestCase):
         }
         self.assertEqual(
             build_alert_key(opp2),
-            "game-202_h2h_Duke_None_FanDuel",
+            "game-202_h2h_Duke_None",
         )
 
     def test_build_alert_key_separates_two_prop_players(self):
@@ -212,7 +212,7 @@ class WorkerTests(unittest.TestCase):
             "player_name": "",
         }
         self.assertEqual(
-            build_alert_key(opp), "game-1_Moneyline_Home_None_DraftKings"
+            build_alert_key(opp), "game-1_Moneyline_Home_None"
         )
 
     def test_in_ev_odds_range_uses_the_prop_band(self):
@@ -922,7 +922,7 @@ class WorkerTests(unittest.TestCase):
             rows = mock_ledger.call_args.args[0]
             self.assertEqual([row["kind"] for row in rows], ["ev", "arb"])
             self.assertEqual(rows[0]["et_band"], "peak")
-            self.assertEqual(rows[0]["alert_key"], "ledger-ev_Moneyline_Team A_None_FanDuel")
+            self.assertEqual(rows[0]["alert_key"], "ledger-ev_Moneyline_Team A_None")
             self.assertAlmostEqual(rows[0]["executable_ev_pct"], 4.1)
             self.assertTrue(119.0 <= rows[0]["minutes_to_kickoff"] <= 120.0)
             self.assertAlmostEqual(rows[1]["roi_pct"], 7.1)
