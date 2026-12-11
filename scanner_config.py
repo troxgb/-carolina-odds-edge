@@ -167,33 +167,42 @@ class ScannerConfig:
     prop_ev_american_max: int = 200
     # Weighted-median outlier clamp, in probability points, before averaging.
     prop_outlier_clamp: float = 0.05
-    # Tier 1 sharp/DFS-consensus feeds, Tier 2 FanDuel, Tier 3 two-way books.
-    # Caesars/Bet365/Circa are paid-tier only and are intentionally absent.
-    # The additional prop-only feeds (Stoiximan, Elabet, Sportzino,
-    # Superbet RO, Hard Rock Bet, Tonybet, ReBet, Polymarket US) price
-    # consensus only and are never alert targets.
+    # Consensus weights by book, re-derived 2026-12-11 from PropLine's 90-day
+    # prop-pricing accuracy (skill_bp = Brier skill vs the market consensus;
+    # higher is sharper):
+    #   A (skill >= -1bp, weight 1.50): kalshi, polymarket_us
+    #   B (-3..-1bp, 1.25): hardrock, fanatics, elabet, novig, pinnacle
+    #   C (-7..-3bp, 1.00): betmgm, thescorebet, draftkings, sportzino,
+    #       betrivers, unibet, prophetx, tonybet, bovada, rebet, and underdog
+    #       (unscored by PropLine; kept at the 1.00 baseline)
+    #   D (< -7bp, 0.75): superbet_ro, fanduel, stoiximan
+    # Weights only shape the fair-price consensus; alert targets are limited
+    # to prop_alert_bookmakers below. Caesars/Bet365/Circa are paid-tier only
+    # and are intentionally absent. The additional prop-only feeds (Stoiximan,
+    # Elabet, Sportzino, Superbet RO, Hard Rock Bet, Tonybet, ReBet,
+    # Polymarket US) price consensus only and are never alert targets.
     prop_book_weights: tuple[tuple[str, float], ...] = (
-        ("pinnacle", 1.50),
-        ("novig", 1.50),
-        ("prophetx", 1.50),
         ("kalshi", 1.50),
-        ("fanduel", 1.25),
-        ("draftkings", 1.00),
+        ("polymarket_us", 1.50),
+        ("hardrock", 1.25),
+        ("fanatics", 1.25),
+        ("elabet", 1.25),
+        ("novig", 1.25),
+        ("pinnacle", 1.25),
         ("betmgm", 1.00),
-        ("fanatics", 1.00),
         ("thescorebet", 1.00),
-        ("betrivers", 1.00),
-        ("bovada", 1.00),
-        ("unibet", 1.00),
-        ("underdog", 1.00),
-        ("stoiximan", 1.00),
-        ("elabet", 1.00),
+        ("draftkings", 1.00),
         ("sportzino", 1.00),
-        ("superbet_ro", 1.00),
-        ("hardrock", 1.00),
+        ("betrivers", 1.00),
+        ("unibet", 1.00),
+        ("prophetx", 1.00),
         ("tonybet", 1.00),
+        ("bovada", 1.00),
         ("rebet", 1.00),
-        ("polymarket_us", 1.00),
+        ("underdog", 1.00),
+        ("superbet_ro", 0.75),
+        ("fanduel", 0.75),
+        ("stoiximan", 0.75),
     )
     prop_excluded_bookmakers: tuple[str, ...] = (
         "prizepicks",

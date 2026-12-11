@@ -76,10 +76,22 @@ class PropLineApiTests(unittest.TestCase):
             self.assertGreater(weights[key], 0.0)
             # Prop-only feeds are never alert targets.
             self.assertNotIn(key, CONFIG.prop_alert_bookmakers)
-        # All new prop-only books sit at the Tier 3 weight, matching the
-        # configured weight tiers.
-        for key in added:
-            self.assertEqual(weights[key], 1.00)
+        # Weights follow the accuracy-derived tiers in scanner_config
+        # (90-day PropLine skill_bp, 2026-12-11): Polymarket US is Tier A,
+        # Elabet/Hard Rock Tier B, Sportzino/Tonybet/ReBet Tier C, and
+        # Stoiximan/Superbet RO Tier D.
+        expected_weights = {
+            "polymarket_us": 1.50,
+            "elabet": 1.25,
+            "hardrock": 1.25,
+            "sportzino": 1.00,
+            "tonybet": 1.00,
+            "rebet": 1.00,
+            "stoiximan": 0.75,
+            "superbet_ro": 0.75,
+        }
+        for key, expected in expected_weights.items():
+            self.assertEqual(weights[key], expected)
         # The NC alert book set is unchanged.
         self.assertEqual(
             set(CONFIG.prop_alert_bookmakers),

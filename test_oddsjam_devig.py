@@ -409,16 +409,17 @@ class PropScanTests(unittest.TestCase):
         self.assertGreaterEqual(result["diagnostics"]["dropped"]["started"], 1)
 
     def test_post_fee_price_reduces_ev(self):
-        # The pre-fee prophetx Over sits just under the 5.0% prop floor and
-        # the post-fee price is lower still; this test targets the fee, not
-        # the floor, so lower the floor for the check.
+        # Gross prophetx Over (+135) clears the lowered 4.0% floor against
+        # the -110/-110 consensus; the post-fee net price (set to +110
+        # decimal-equivalent below) drops its EV under the floor. This test
+        # targets the fee, not the floor, so lower the floor for the check.
         config = replace(CONFIG, prop_min_ev_pct=4.0)
         gross = [
             prop_quote("pinnacle", "Over", -110),
             prop_quote("pinnacle", "Under", -110),
             prop_quote("draftkings", "Over", -110),
             prop_quote("draftkings", "Under", -110),
-            prop_quote("prophetx", "Over", 120),
+            prop_quote("prophetx", "Over", 135),
             prop_quote("prophetx", "Under", -150),
         ]
         gross_result = scan_prop_ev(gross, config=config, now=NOW)
@@ -428,7 +429,7 @@ class PropScanTests(unittest.TestCase):
 
         for quote in gross:
             if quote["bookmaker_key"] == "prophetx" and quote["selection"] == "Over":
-                quote["odds_decimal_net"] = decimal(115)
+                quote["odds_decimal_net"] = decimal(110)
                 quote["fee_rule"] = "ProphetX 2% of net winnings"
         net_result = scan_prop_ev(gross, config=config, now=NOW)
         self.assertFalse(
