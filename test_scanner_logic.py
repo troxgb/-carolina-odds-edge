@@ -290,11 +290,84 @@ class PinnacleFairProbabilityTests(unittest.TestCase):
         self.assertEqual(len(result["opportunities"]), 1)
         row = result["opportunities"][0]
         self.assertEqual(row["sportsbook"], "DraftKings")
-        self.assertEqual(row["reference"], "Pinnacle")
+        self.assertEqual(row["reference"], "Sharp blend (pinnacle)")
+        self.assertEqual(row["fair_source_books"], "pinnacle")
         self.assertEqual(row["flags"], "verify")
         self.assertAlmostEqual(row["fair_probability"], 0.5, places=6)
         self.assertEqual(row["pinnacle_american_this_side"], -110)
         self.assertEqual(row["pinnacle_american_other_side"], -110)
+
+    def test_sharp_blend_softens_single_book_reference(self):
+        # Pinnacle alone (fair Home 50%) makes DraftKings +120 a +10% EV bet.
+        # Adding Kalshi (Home 2.20 / Away 1.7253, multiplicative fair Home
+        # ~44.0%, vig 3.4% inside the exchange cap) to the sharp blend pulls
+        # fair Home to ~46.7%, so the same price no longer clears a 4% floor:
+        # the blend, not Pinnacle alone, sets fair value.
+        config = replace(CONFIG, min_ev_pct=4.0)
+        pinnacle_pair = [
+            quote("Pinnacle", "Home", 1.9090909091),
+            quote("Pinnacle", "Away", 1.9090909091),
+        ]
+        draftkings_home = quote("DraftKings", "Home", 2.2)
+
+        control = scan_pinnacle_ev(
+            pinnacle_pair + [draftkings_home], config=config, now=NOW
+        )
+        self.assertEqual(len(control["opportunities"]), 1)
+        self.assertAlmostEqual(
+            control["opportunities"][0]["fair_probability"], 0.5, places=6
+        )
+
+        kalshi_pair = [
+            quote("Kalshi", "Home", 2.2),
+            quote("Kalshi", "Away", 1.7253),
+        ]
+        blended = scan_pinnacle_ev(
+            pinnacle_pair + kalshi_pair + [draftkings_home],
+            config=config,
+            now=NOW,
+        )
+        self.assertEqual(blended["opportunities"], [])
+
+    def test_sharp_blend_fallback_without_pinnacle(self):
+        # With no Pinnacle pair, two passing exchanges (Kalshi + Novig,
+        # fair Home ~49.4% each) form the blend reference on their own.
+        config = replace(CONFIG, min_ev_pct=4.0)
+        exchange_pair = lambda book: [  # noqa: E731
+            quote(book, "Home", 2.0),
+            quote(book, "Away", 1.9523809524),
+        ]
+        draftkings_home = quote("DraftKings", "Home", 2.2)
+
+        result = scan_pinnacle_ev(
+            exchange_pair("Kalshi") + exchange_pair("Novig") + [draftkings_home],
+            config=config,
+            now=NOW,
+        )
+        self.assertEqual(len(result["opportunities"]), 1)
+        row = result["opportunities"][0]
+        self.assertEqual(row["sportsbook"], "DraftKings")
+        self.assertIn("kalshi", row["fair_source_books"])
+        self.assertIn("novig", row["fair_source_books"])
+        self.assertTrue(row["reference"].startswith("Sharp blend"))
+
+        # A single exchange without Pinnacle is not a usable reference.
+        solo = scan_pinnacle_ev(
+            exchange_pair("Kalshi") + [draftkings_home], config=config, now=NOW
+        )
+        self.assertEqual(solo["opportunities"], [])
+
+    def test_reference_only_game_quotes_are_not_candidates(self):
+        pinnacle_pair = [
+            quote("Pinnacle", "Home", 1.9090909091),
+            quote("Pinnacle", "Away", 1.9090909091),
+        ]
+        kalshi_home = quote("Kalshi", "Home", 2.2)
+        kalshi_home["reference_only"] = True
+        result = scan_pinnacle_ev(
+            pinnacle_pair + [kalshi_home], now=NOW
+        )
+        self.assertEqual(result["opportunities"], [])
 
     def test_missing_quote_timestamps_do_not_cause_stale_drops(self):
         result = scan_pinnacle_ev(
@@ -670,6 +743,26 @@ class ExistingScannerBehaviorTests(unittest.TestCase):
         self.assertEqual(first_leg["liquidity"], 400)
         self.assertEqual(
             first_leg["liquidity_updated_at"], "2026-11-13T10:00:00Z"
+        )
+
+    def test_arbitrage_excludes_reference_only_game_quotes(self):
+        kalshi_home = quote("Kalshi", "Home", 2.1)
+        draftkings_away = quote("DraftKings", "Away", 2.1)
+        # Control: the same pair is a genuine arb without the tag.
+        self.assertEqual(
+            len(
+                find_arbitrage_opportunities(
+                    [kalshi_home, draftkings_away], 300, rounding_step=1, now=NOW
+                )
+            ),
+            1,
+        )
+        kalshi_home["reference_only"] = True
+        self.assertEqual(
+            find_arbitrage_opportunities(
+                [kalshi_home, draftkings_away], 300, rounding_step=1, now=NOW
+            ),
+            [],
         )
 
     def test_arbitrage_excludes_stale_quotes_and_uses_market_update_fallback(self):

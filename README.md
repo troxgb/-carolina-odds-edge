@@ -343,17 +343,25 @@ $10.00 in profit.
   returning the last quoted legs, which are not a live price. Bookmakers flagged
   `pregame_only` are excluded too, because on a live event their prices are the
   frozen last pregame quote.
-- Fair probability comes only from a complete, two-way Pinnacle market on the
-  same sport, event, market, period, line, team scope, and selection. Spreads
-  must have opposite matching signed points; totals must have matching points.
-  The app never falls back to soft-book consensus. Optional line-adjusted rows
-  are disabled by default; when enabled, the scanner first interpolates between
-  bracketing Pinnacle lines and otherwise uses a configured per-sport normal
-  distribution model. It never extrapolates interpolation beyond Pinnacle's
-  quoted range and always enforces the maximum line difference.
-- Pinnacle vig is removed with the power method by default. The shared
-  `scanner_config.py` config supports `power`, `shin`, or `multiplicative`,
-  alongside the interactive board minimum EV (2%), the split freshness windows
+- Fair probability comes from an OddsJam custom-formula style sharp blend: each
+  sharp book (Pinnacle, Kalshi, Polymarket US, Novig) is multiplicative-devigged
+  at the exact same sport, event, market, period, line, team scope, and
+  selection, and the fair probabilities are blended with
+  `mainline_sharp_weights` renormalized over the books passing the freshness
+  (300s) and vig gates (Pinnacle overround ≤ 1.06, exchanges ≤ 1.035). The
+  blend is usable when Pinnacle is among the passing books or at least two
+  sharp books pass without it; Kalshi/Polymarket US game lines are parsed as
+  `reference_only` inputs to the blend and can never be alert or arbitrage
+  targets. Spreads must have opposite matching signed points; totals must have
+  matching points. Optional line-adjusted rows are disabled by default; when
+  enabled, the scanner first interpolates between bracketing Pinnacle lines
+  and otherwise uses a configured per-sport normal distribution model. It
+  never extrapolates interpolation beyond Pinnacle's quoted range and always
+  enforces the maximum line difference.
+- Pinnacle snapshots (for CLV) still remove vig with the power method by
+  default, and the shared `scanner_config.py` config supports `power`,
+  `shin`, or `multiplicative` for them, alongside the interactive board
+  minimum EV (2%), the split freshness windows
   (`api_max_age_seconds` 60s, `max_quote_age_seconds` 300s),
   maximum Pinnacle overround (1.06), bankroll/Kelly caps, and line-adjusted
   controls. The automated worker uses a separate 4.0% floor (`worker_min_ev_pct`)

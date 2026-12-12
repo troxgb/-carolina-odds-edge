@@ -867,6 +867,7 @@ def scan_pinnacle_ev(
         quote
         for quote in ev_quotes
         if not _is_pinnacle_quote(quote, config)
+        and not quote.get("reference_only")
         and not (
             str(quote.get("sport") or "").casefold() == "ncaab"
             and str(quote.get("line_type") or "").casefold() == "alternate"
@@ -1005,6 +1006,143 @@ def scan_pinnacle_ev(
     for reference_key, reference in valid_references.items():
         references_by_scope[reference_key[:5]].append((reference_key, reference))
 
+    # OddsJam custom-formula style mainline reference: multiplicative-devig
+    # each sharp book at the exact same line, then blend fair probabilities
+    # with accuracy-tier weights renormalized over the books passing the
+    # freshness and vig gates. Usable when Pinnacle is among the passing
+    # books, or when at least mainline_min_sharp_books sharps pass without
+    # it. Pinnacle single-book references above remain for snapshots and
+    # the (disabled by default) line-adjusted path.
+    sharp_weights = {
+        str(name).casefold(): float(weight)
+        for name, weight in getattr(config, "mainline_sharp_weights", ())
+        if float(weight) > 0
+    }
+    blend_references: dict[tuple[Any, ...], dict[str, Any]] = {}
+    if sharp_weights:
+        sharp_groups: dict[
+            tuple[Any, ...], dict[str, dict[str, list[dict[str, Any]]]]
+        ] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+        for quote in ev_quotes:
+            book_key = str(quote.get("bookmaker_key") or "").casefold()
+            if book_key not in sharp_weights:
+                continue
+            selection = quote.get("selection")
+            if not isinstance(selection, str):
+                continue
+            ref_key = _reference_key(quote)
+            if ref_key is None:
+                continue
+            sharp_groups[ref_key][book_key][selection].append(quote)
+
+        pinnacle_key = str(config.pinnacle_bookmaker_key).casefold()
+        for ref_key, per_book in sharp_groups.items():
+            market = ref_key[2]
+            fair_by_book: dict[str, dict[str, float]] = {}
+            quotes_by_book: dict[str, dict[str, dict[str, Any]]] = {}
+            overround_by_book: dict[str, float] = {}
+            expected_common: set[str] | None = None
+            for book_key in sorted(per_book, key=lambda b: -sharp_weights[b]):
+                selections = per_book[book_key]
+                expected_values = [
+                    set(item.get("expected_outcomes") or [])
+                    for items in selections.values()
+                    for item in items
+                    if item.get("expected_outcomes")
+                ]
+                if expected_common is None:
+                    expected_common = (
+                        set(expected_values[0])
+                        if expected_values
+                        else set(selections)
+                    )
+                expected = expected_common
+                if len(expected) != 2:
+                    continue
+                if any(value != expected for value in expected_values):
+                    continue
+                by_selection = {sel: items[-1] for sel, items in selections.items()}
+                if set(by_selection) != expected:
+                    continue
+                if any(
+                    _has_conflicting_prices(items) for items in selections.values()
+                ):
+                    continue
+                if not _valid_two_way_market(market, by_selection, expected):
+                    continue
+                pair = list(by_selection.values())
+                if any(
+                    _quote_is_stale(item, now_utc, config.max_quote_age_seconds)
+                    for item in pair
+                ):
+                    continue
+                selection_names = list(by_selection)
+                try:
+                    dec_a = float(by_selection[selection_names[0]]["odds_decimal"])
+                    dec_b = float(by_selection[selection_names[1]]["odds_decimal"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if not (
+                    isfinite(dec_a) and isfinite(dec_b) and dec_a > 1 and dec_b > 1
+                ):
+                    continue
+                overround = 1 / dec_a + 1 / dec_b
+                cap = (
+                    config.max_pinnacle_overround
+                    if book_key == pinnacle_key
+                    else getattr(config, "mainline_exchange_max_overround", 1.035)
+                )
+                if not isfinite(overround) or overround <= 1 or overround > cap:
+                    continue
+                try:
+                    fair_a, fair_b = devig_two_way(dec_a, dec_b, "multiplicative")
+                except ValueError:
+                    continue
+                fair_by_book[book_key] = {
+                    selection_names[0]: fair_a,
+                    selection_names[1]: fair_b,
+                }
+                quotes_by_book[book_key] = by_selection
+                overround_by_book[book_key] = overround
+
+            if not fair_by_book or expected_common is None:
+                continue
+            if pinnacle_key not in fair_by_book and len(fair_by_book) < int(
+                getattr(config, "mainline_min_sharp_books", 2)
+            ):
+                continue
+            total_weight = sum(sharp_weights[b] for b in fair_by_book)
+            if total_weight <= 0:
+                continue
+            fair_blend = {
+                selection: sum(
+                    sharp_weights[b] / total_weight * fair_by_book[b][selection]
+                    for b in fair_by_book
+                )
+                for selection in expected_common
+            }
+            fair_total = sum(fair_blend.values())
+            if fair_total <= 0:
+                continue
+            if abs(fair_total - 1.0) > 1e-12:
+                fair_blend = {sel: val / fair_total for sel, val in fair_blend.items()}
+            representative_book = (
+                pinnacle_key
+                if pinnacle_key in quotes_by_book
+                else max(fair_by_book, key=lambda b: sharp_weights[b])
+            )
+            blend_references[ref_key] = {
+                "quotes": quotes_by_book[representative_book],
+                "fair_by_selection": fair_blend,
+                "overround": sum(
+                    sharp_weights[b] / total_weight * overround_by_book[b]
+                    for b in fair_by_book
+                ),
+                "selections": list(expected_common),
+                "books_used": sorted(fair_by_book),
+                "source": "sharp-blend",
+            }
+
     candidate_rows = []
     for quote in bettable_quotes:
         started, missing_start = _event_started(quote, now_utc)
@@ -1097,13 +1235,23 @@ def scan_pinnacle_ev(
                     )
                     reference = primary_line_reference["reference"]
 
+        blend_reference = (
+            blend_references.get(key) if line_pricing is None else None
+        )
+        if blend_reference is not None:
+            reference = blend_reference
+
         if reference is None:
             reason = _drop_reason_for_missing_reference(key, reference_status)
             diagnostics["dropped"][reason] += 1
             continue
 
         ref_status = reference_status.get(key, {}) if line_pricing is None else {}
-        if line_pricing is None and ref_status.get("status") != "valid":
+        if (
+            line_pricing is None
+            and blend_reference is None
+            and ref_status.get("status") != "valid"
+        ):
             diagnostics["dropped"][
                 ref_status.get("status", "no_pinnacle_reference")
             ] += 1
@@ -1287,7 +1435,16 @@ def scan_pinnacle_ev(
             "odds_decimal_net": ev_decimal,
             "line_adjustment_method": line_adjustment_method,
             "flags": ", ".join(flags),
-            "reference": "Pinnacle",
+            "reference": (
+                f"Sharp blend ({', '.join(blend_reference['books_used'])})"
+                if blend_reference is not None and line_pricing is None
+                else "Pinnacle"
+            ),
+            "fair_source_books": (
+                ", ".join(blend_reference["books_used"])
+                if blend_reference is not None and line_pricing is None
+                else "pinnacle"
+            ),
         }
         if line_pricing is not None:
             row["kelly_fraction"] = (
@@ -1879,6 +2036,10 @@ def find_arbitrage_opportunities(
         if _is_pinnacle_quote(quote, config):
             continue
         if _is_milestone_quote(quote):
+            continue
+        # Reference-only prediction-market game lines shape the mainline
+        # sharp blend; they are never arbitrage legs.
+        if quote.get("reference_only"):
             continue
         # Prop-only feeds inform the +EV consensus elsewhere; they can never be
         # an arbitrage leg because the user cannot place the bet there.

@@ -864,9 +864,18 @@ class PropLineApiTests(unittest.TestCase):
         quotes = parse_odds_payload(events, "NFL")
 
         self.assertEqual({quote["bookmaker_key"] for quote in quotes}, {"kalshi", "underdog"})
-        # Kalshi's mainline row is not part of the mainline book net.
-        self.assertFalse(
-            any(quote["bookmaker_key"] == "kalshi" and not quote["is_player_prop"] for quote in quotes)
+        # Kalshi's mainline row is parsed only as a sharp-blend reference
+        # input: it is tagged reference_only and must never become a
+        # bettable mainline quote (scanner-side candidate/arb gates enforce
+        # that; the parser only tags it).
+        kalshi_mainlines = [
+            quote
+            for quote in quotes
+            if quote["bookmaker_key"] == "kalshi" and not quote["is_player_prop"]
+        ]
+        self.assertTrue(kalshi_mainlines)
+        self.assertTrue(
+            all(quote.get("reference_only") for quote in kalshi_mainlines)
         )
         displays = {quote["bookmaker_key"]: quote["sportsbook"] for quote in quotes}
         self.assertEqual(displays["kalshi"], "Kalshi")

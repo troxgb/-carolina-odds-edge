@@ -171,6 +171,11 @@ PROP_BOOKMAKER_NAMES = {
     "polymarket_us": "Polymarket US",
 }
 
+# Game-line (non-prop) quotes from these prediction markets may shape the
+# mainline sharp-blend reference in scanner_logic, but are tagged
+# ``reference_only`` and must never become +EV alert or arbitrage targets.
+REFERENCE_ONLY_GAME_BOOKS = frozenset({"kalshi", "polymarket_us"})
+
 
 # ---------------------------------------------------------------------------
 # API key rotation & quota state
@@ -663,6 +668,7 @@ def parse_odds_payload(
         CONFIG.pinnacle_bookmaker_key
     }
     accepted_prop_bookmakers = accepted_bookmakers | set(PROP_BOOKMAKER_NAMES)
+    game_accepted_bookmakers = accepted_bookmakers | REFERENCE_ONLY_GAME_BOOKS
     allowed_prop_markets = _configured_prop_markets(sport_label)
     for event in events:
         event_id = event.get("id")
@@ -706,7 +712,7 @@ def parse_odds_payload(
                 if _market_is_suspended(market):
                     continue
                 player_prop = is_player_prop_market(market_key)
-                if not player_prop and bookmaker_key not in accepted_bookmakers:
+                if not player_prop and bookmaker_key not in game_accepted_bookmakers:
                     continue
                 if player_prop and (
                     str(market_key).split(":", 1)[0].casefold()
@@ -775,7 +781,7 @@ def parse_odds_payload(
                 if _market_is_suspended(market):
                     continue
                 player_prop = is_player_prop_market(market_key)
-                if not player_prop and bookmaker_key not in accepted_bookmakers:
+                if not player_prop and bookmaker_key not in game_accepted_bookmakers:
                     continue
                 if player_prop and (
                     str(market_key).split(":", 1)[0].casefold()
@@ -938,6 +944,11 @@ def parse_odds_payload(
                         quote["payout_multiplier"] = outcome.get(
                             "payout_multiplier"
                         )
+                    if (
+                        not player_prop
+                        and bookmaker_key in REFERENCE_ONLY_GAME_BOOKS
+                    ):
+                        quote["reference_only"] = True
                     identity = (
                         str(event_id),
                         bookmaker_key,

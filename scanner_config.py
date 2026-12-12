@@ -50,6 +50,21 @@ class ScannerConfig:
     # when a book does not report one, so fees are never applied twice.
     include_fees: bool = True
     max_pinnacle_overround: float = 1.06
+    # Mainline fair-price reference (OddsJam custom-formula style): devig each
+    # sharp book multiplicatively at the exact same line, then blend the fair
+    # probabilities with accuracy-tier weights renormalized over the books
+    # that pass freshness/vig gates. Weights mirror the prop accuracy tiers
+    # for these books. Kalshi/Polymarket US game lines are reference-only
+    # inputs to this blend (never alert or arbitrage targets). Pinnacle
+    # snapshots for CLV remain single-book Pinnacle power-devigged.
+    mainline_sharp_weights: tuple[tuple[str, float], ...] = (
+        ("pinnacle", 1.25),
+        ("kalshi", 1.50),
+        ("polymarket_us", 1.50),
+        ("novig", 1.25),
+    )
+    mainline_min_sharp_books: int = 2
+    mainline_exchange_max_overround: float = 1.035
     bankroll: float = 1000.0
     kelly_fraction: float = 0.25
     max_bet_pct: float = 0.01
