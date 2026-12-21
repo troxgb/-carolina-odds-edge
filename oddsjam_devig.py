@@ -105,6 +105,36 @@ def _kickoff(quote: dict[str, Any]) -> datetime | None:
     return value.astimezone(timezone.utc)
 
 
+def _quote_time(quote: dict[str, Any]) -> datetime | None:
+    """Freshest usable timestamp, mirroring scanner_logic._quote_time."""
+    for field in ("last_seen_at", "last_update", "book_updated_at", "last_change_at"):
+        raw = quote.get(field)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            value = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+    return None
+
+
+def _quote_is_stale(quote: dict[str, Any], now: datetime, max_age_seconds: int) -> bool:
+    """True when the quote carries a timestamp older than the age limit.
+
+    Untimestamped quotes are kept (PropLine's usual 2-5 minute quote ages
+    would otherwise discard most props); only positively-old quotes drop,
+    matching the mainline scan's stale_quote semantics.
+    """
+    timestamp = _quote_time(quote)
+    return bool(
+        timestamp is not None
+        and (now - timestamp).total_seconds() > max_age_seconds
+    )
+
+
 def devig_multiplicative(
     over_decimal: float, under_decimal: float
 ) -> tuple[float, float]:
@@ -492,6 +522,9 @@ def scan_prop_ev(
             continue
         if kickoff <= current:
             diagnostics["dropped"]["started"] += 1
+            continue
+        if _quote_is_stale(quote, current, int(config.max_quote_age_seconds)):
+            diagnostics["dropped"]["stale_quote"] += 1
             continue
         key = _group_key(quote, aliases)
         if key is None:

@@ -408,6 +408,36 @@ class PropScanTests(unittest.TestCase):
         self.assertEqual(result["opportunities"], [])
         self.assertGreaterEqual(result["diagnostics"]["dropped"]["started"], 1)
 
+    def test_stale_quote_is_excluded_from_consensus_and_targets(self):
+        # DraftKings' pair is 20 minutes old: it must not shape consensus
+        # (leaving only 2 fresh books -> below the 3-book minimum) and must
+        # not be an alert target either.
+        stale_time = (NOW - timedelta(minutes=20)).isoformat().replace("+00:00", "Z")
+        quotes = base_quotes()
+        for quote in quotes:
+            if quote["bookmaker_key"] == "draftkings":
+                quote["last_update"] = stale_time
+                quote.pop("last_seen_at", None)
+        result = scan_prop_ev(quotes, now=NOW)
+        self.assertEqual(result["opportunities"], [])
+        self.assertEqual(result["diagnostics"]["dropped"]["stale_quote"], 2)
+
+    def test_untimestamped_quote_is_kept(self):
+        # No timestamps at all: kept (fail-open), so the +EV row still fires
+        # instead of the whole prop scan going dark on feeds that omit them.
+        quotes = base_quotes()
+        for quote in quotes:
+            for field in (
+                "last_update",
+                "last_seen_at",
+                "book_updated_at",
+                "last_change_at",
+            ):
+                quote.pop(field, None)
+        result = scan_prop_ev(quotes, now=NOW)
+        self.assertTrue(result["opportunities"])
+        self.assertEqual(result["diagnostics"]["dropped"].get("stale_quote", 0), 0)
+
     def test_post_fee_price_reduces_ev(self):
         # Gross prophetx Over (+135) clears the lowered 4.0% floor against
         # the -110/-110 consensus; the post-fee net price (set to +110

@@ -419,6 +419,8 @@ $10.00 in profit.
   caps the total stake at $300.
   PropLine filters the API response with `api_max_age_seconds` (60s), while the
   scanner rejects locally stale quotes using `max_quote_age_seconds` (300s).
+  The 300s gate applies uniformly to mainline +EV, the sharp blend, player-prop
+  consensus/targets, and arbitrage; untimestamped quotes are kept (fail-open).
   The two are deliberately separate: PropLine's `last_update` values are
   typically 2-5 minutes old, so a 60s local window discarded ~97% of quotes
   and hid real opportunities, while raising the API-side window only increased
