@@ -4,6 +4,7 @@ import math
 import os
 import socket
 import threading
+from collections import defaultdict
 
 # Bound all socket operations (including DNS resolution) globally.
 socket.setdefaulttimeout(10)
@@ -1429,6 +1430,81 @@ def fetch_injuries(sport_label: str, api_key: str) -> list[dict[str, Any]]:
         return []
     finally:
         session.close()
+
+
+# Sports with a free-tier lineups endpoint (NBA, NFL, NHL). NFL lineup data
+# arrives hours before kickoff (inactives 6h out, confirmed 90min out) and is
+# handled by the same gate; the endpoint is documented as not quota-counted.
+LINEUP_SPORTS = frozenset({"NBA", "NFL", "NHL"})
+
+
+def fetch_lineups(sport_label: str, api_key: str) -> list[dict[str, Any]]:
+    """Fetch per-game lineups for a sport (free tier, any key).
+
+    Returns the ``games`` list (each with ``teams[].players[]`` carrying
+    ``player_name``, ``role``, and ``status``). Like scores, this endpoint
+    is documented as not quota-counted, so callers must not pass the
+    response to ``record_quota``. Failures degrade to an empty list so a
+    lineup outage can never block alerting.
+    """
+    sport_key = SPORT_CONFIG.get(sport_label)
+    if not sport_key or not api_key or not api_key.strip():
+        return []
+    session = _new_api_session()
+    url = f"{API_BASE_URL}/sports/{sport_key}/lineups"
+    try:
+        response = session.get(
+            url,
+            headers={"X-API-Key": api_key.strip()},
+            timeout=CONFIG.api_timeout_seconds,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        games = payload.get("games") if isinstance(payload, dict) else None
+        return games if isinstance(games, list) else []
+    except (requests.RequestException, ValueError):
+        return []
+    finally:
+        session.close()
+
+
+def benched_player_names(lineups: list[dict[str, Any]]) -> set[str]:
+    """Normalized names of players benched by role or listed inactive.
+
+    A player is benched when every lineup entry for them that cycle is a
+    bench role (``bench``) or an ``inactive`` status. Role/status strings
+    are matched case-insensitively; unknown values never bench a player.
+    """
+    roles_by_name: dict[str, set[str]] = defaultdict(set)
+    statuses_by_name: dict[str, set[str]] = defaultdict(set)
+    for game in lineups or []:
+        if not isinstance(game, dict):
+            continue
+        for team in game.get("teams") or []:
+            if not isinstance(team, dict):
+                continue
+            for player in team.get("players") or []:
+                if not isinstance(player, dict):
+                    continue
+                name = " ".join(
+                    str(player.get("player_name") or "").split()
+                ).casefold()
+                if not name:
+                    continue
+                role = str(player.get("role") or "").strip().casefold()
+                status = str(player.get("status") or "").strip().casefold()
+                if role:
+                    roles_by_name[name].add(role)
+                if status:
+                    statuses_by_name[name].add(status)
+    benched: set[str] = set()
+    for name, roles in roles_by_name.items():
+        if roles and roles <= {"bench"}:
+            benched.add(name)
+    for name, statuses in statuses_by_name.items():
+        if statuses and statuses <= {"inactive"}:
+            benched.add(name)
+    return benched
 
 
 def fetch_scores(sport_key: str, api_key: str, days_from: int = 14) -> list[dict[str, Any]]:

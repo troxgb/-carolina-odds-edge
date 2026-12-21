@@ -53,10 +53,13 @@ from ev_engine import (
     decimal_to_american,
 )
 from propline_api import (
+    LINEUP_SPORTS,
     PLAYER_PROP_LABELS,
     SPORT_CONFIG,
+    benched_player_names,
     fetch_freshness,
     fetch_injuries,
+    fetch_lineups,
     fetch_scores,
     fetch_sport_events,
     injured_player_names,
@@ -2950,6 +2953,47 @@ def run_worker(
             print(
                 f"Injuries: dropped {before - len(quotes)} prop quotes for "
                 f"{len(injured_names)} injured/questionable players."
+            )
+
+    # Resolve lineups: drop prop quotes for players listed as bench/inactive
+    # (free tier, cached 1h; only NBA/NFL/NHL publish lineups). Fail-open: an
+    # empty or errored response (which may mean "lineups not filed yet")
+    # never drops anything.
+    lineup_names: set[str] = set()
+    lineup_sports = [sport for sport in scan_sports if sport in LINEUP_SPORTS]
+    if lineup_sports:
+        aux_key = active_key or (keys_to_use[0] if keys_to_use else "")
+
+        def _fetch_one_lineup(sport: str) -> list[dict[str, Any]]:
+            cache_path = f"lineups_cache_{sport}.json"
+            cached = _load_cached_json(cache_path, 3600)
+            if cached is None:
+                games = fetch_lineups(sport, aux_key)
+                _save_cached_json(cache_path, {"games": games})
+            else:
+                games = cached.get("games", [])
+            return games if isinstance(games, list) else []
+
+        pool = _TPE(max_workers=3)
+        try:
+            for games in pool.map(_fetch_one_lineup, lineup_sports):
+                lineup_names.update(benched_player_names(games))
+        finally:
+            pool.shutdown(wait=False)
+        if lineup_names:
+            before = len(quotes)
+            quotes = [
+                quote
+                for quote in quotes
+                if not (
+                    is_player_prop_quote(quote)
+                    and _normalize_player_name(quote.get("player_name"))
+                    in lineup_names
+                )
+            ]
+            print(
+                f"Lineups: dropped {before - len(quotes)} prop quotes for "
+                f"benched/inactive players ({len(lineup_names)} named)."
             )
 
     # Mainlines are Pinnacle-anchored; player props use multi-book consensus.

@@ -182,15 +182,17 @@ class ScannerConfig:
     prop_ev_american_max: int = 200
     # Weighted-median outlier clamp, in probability points, before averaging.
     prop_outlier_clamp: float = 0.05
-    # Consensus weights by book, re-derived 2026-12-11 from PropLine's 90-day
+    # Consensus weights by book, re-derived 2026-12-21 from PropLine's 90-day
     # prop-pricing accuracy (skill_bp = Brier skill vs the market consensus;
-    # higher is sharper):
-    #   A (skill >= -1bp, weight 1.50): kalshi, polymarket_us
-    #   B (-3..-1bp, 1.25): hardrock, fanatics, elabet, novig, pinnacle
-    #   C (-7..-3bp, 1.00): betmgm, thescorebet, draftkings, sportzino,
-    #       betrivers, unibet, prophetx, tonybet, bovada, rebet, and underdog
-    #       (unscored by PropLine; kept at the 1.00 baseline)
-    #   D (< -7bp, 0.75): superbet_ro, fanduel, stoiximan
+    # higher is sharper; window rolled ~10 days since 2026-12-11):
+    #   A (skill >= -1bp, weight 1.50): polymarket_us, kalshi
+    #   B (-3..-1bp, 1.25): hardrock, fanatics, pinnacle, elabet, novig
+    #   C (-7..-3bp, 1.00): thescorebet, draftkings, betmgm, sportzino,
+    #       betrivers, unibet, superbet_ro, prophetx, bovada, tonybet, rebet,
+    #       and underdog (unscored by PropLine; kept at the 1.00 baseline)
+    #   D (< -7bp, 0.75): fanduel, stoiximan
+    # Novig/NHL and Polymarket US/NBA remain per-sport standouts, but global
+    # tiers are kept (NCAAB has only ~4.5k graded props in 90d).
     # Weights only shape the fair-price consensus; alert targets are limited
     # to prop_alert_bookmakers below. Caesars/Bet365/Circa are paid-tier only
     # and are intentionally absent. The additional prop-only feeds (Stoiximan,
@@ -215,7 +217,7 @@ class ScannerConfig:
         ("bovada", 1.00),
         ("rebet", 1.00),
         ("underdog", 1.00),
-        ("superbet_ro", 0.75),
+        ("superbet_ro", 1.00),
         ("fanduel", 0.75),
         ("stoiximan", 0.75),
     )

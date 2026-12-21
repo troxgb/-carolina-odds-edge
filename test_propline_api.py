@@ -10,9 +10,12 @@ import requests
 from propline_api import (
     APPROVED_BOOKMAKERS,
     EASTERN,
+    LINEUP_SPORTS,
     PROP_BOOKMAKER_NAMES,
     _event_is_in_mode,
     american_to_decimal,
+    benched_player_names,
+    fetch_lineups,
     fetch_scores,
     get_rotating_api_keys,
     load_api_key_pair,
@@ -77,9 +80,9 @@ class PropLineApiTests(unittest.TestCase):
             # Prop-only feeds are never alert targets.
             self.assertNotIn(key, CONFIG.prop_alert_bookmakers)
         # Weights follow the accuracy-derived tiers in scanner_config
-        # (90-day PropLine skill_bp, 2026-12-11): Polymarket US is Tier A,
-        # Elabet/Hard Rock Tier B, Sportzino/Tonybet/ReBet Tier C, and
-        # Stoiximan/Superbet RO Tier D.
+        # (90-day PropLine skill_bp, 2026-12-21): Polymarket US is Tier A,
+        # Elabet/Hard Rock Tier B, Sportzino/Tonybet/ReBet/Superbet RO
+        # Tier C, and Stoiximan Tier D.
         expected_weights = {
             "polymarket_us": 1.50,
             "elabet": 1.25,
@@ -87,8 +90,8 @@ class PropLineApiTests(unittest.TestCase):
             "sportzino": 1.00,
             "tonybet": 1.00,
             "rebet": 1.00,
+            "superbet_ro": 1.00,
             "stoiximan": 0.75,
-            "superbet_ro": 0.75,
         }
         for key, expected in expected_weights.items():
             self.assertEqual(weights[key], expected)
@@ -103,6 +106,60 @@ class PropLineApiTests(unittest.TestCase):
         self.assertEqual(american_to_decimal(150), 2.5)
         self.assertIsNone(american_to_decimal(0))
         self.assertIsNone(american_to_decimal("110"))
+
+    def test_benched_player_names_detects_bench_and_inactive(self):
+        games = [
+            {
+                "teams": [
+                    {
+                        "players": [
+                            {"player_name": "Starter One", "role": "starter", "status": "confirmed"},
+                            {"player_name": "Bench One", "role": "bench", "status": "expected"},
+                            {"player_name": "Out One", "role": "active", "status": "inactive"},
+                            {
+                                "player_name": "Swing One",
+                                "role": "bench",
+                                "status": "expected",
+                            },
+                        ]
+                    }
+                ]
+            },
+            {
+                "teams": [
+                    {
+                        "players": [
+                            # Conflicting listing: a starter entry anywhere
+                            # means the player is not benched.
+                            {"player_name": "Swing One", "role": "starter", "status": "expected"},
+                        ]
+                    }
+                ]
+            },
+        ]
+        names = benched_player_names(games)
+        self.assertEqual(names, {"bench one", "out one"})
+        self.assertEqual(benched_player_names([]), set())
+        self.assertEqual(benched_player_names(None), set())
+
+    def test_fetch_lineups_parses_games_and_degrades_on_failure(self):
+        self.assertEqual(LINEUP_SPORTS, frozenset({"NBA", "NFL", "NHL"}))
+        self.assertEqual(fetch_lineups("NCAAB", "test-key"), [])
+        self.assertEqual(fetch_lineups("NBA", ""), [])
+
+        session = Mock()
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {"games": [{"event_id": "g1", "teams": []}]}
+        session.get.return_value = response
+        with patch("propline_api.requests.Session", return_value=session):
+            games = fetch_lineups("NBA", "test-key")
+        self.assertEqual(games, [{"event_id": "g1", "teams": []}])
+
+        failing = Mock()
+        failing.get.side_effect = requests.exceptions.ConnectionError("down")
+        with patch("propline_api.requests.Session", return_value=failing):
+            self.assertEqual(fetch_lineups("NBA", "test-key"), [])
 
     def test_alternate_lines_and_unconfigured_props_are_dropped(self):
         events = [

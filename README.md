@@ -343,6 +343,10 @@ $10.00 in profit.
   returning the last quoted legs, which are not a live price. Bookmakers flagged
   `pregame_only` are excluded too, because on a live event their prices are the
   frozen last pregame quote.
+- Player-prop quotes for players on the injury report (out/doubtful/
+  questionable, cached 1h) or listed as bench/inactive in the free-tier
+  lineups feed (NBA/NFL/NHL, cached 1h, fail-open) are dropped before
+  scanning, so a prop on a player who will not play can never alert.
 - Fair probability comes from an OddsJam custom-formula style sharp blend: each
   sharp book (Pinnacle, Kalshi, Polymarket US, Novig) is multiplicative-devigged
   at the exact same sport, event, market, period, line, team scope, and
