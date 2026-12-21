@@ -276,6 +276,29 @@ def _is_alertable_book(bookmaker_key: str, config=CONFIG) -> bool:
     )
 
 
+def _reported_liquidity_below_floor(quote: dict[str, Any], config=CONFIG) -> bool:
+    """True when the feed reports size at the price below the liquidity floor.
+
+    Mirrors the mainline scan: only an explicitly reported, finite liquidity
+    below the floor drops the quote; unreported size never drops it.
+    """
+    liquidity = quote.get("liquidity")
+    if liquidity is None or isinstance(liquidity, bool):
+        return False
+    try:
+        value = float(liquidity)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(value):
+        return False
+    floor = float(config.min_liquidity_dollars)
+    if str(quote.get("sport") or "").casefold() == "ncaab":
+        floor = max(
+            floor, float(getattr(config, "ncaab_min_liquidity_dollars", floor))
+        )
+    return value < floor
+
+
 def _net_decimal(quote: dict[str, Any], config=CONFIG) -> float:
     """Post-fee decimal, preferring the feed's own price_after_fees."""
     gross = float(quote["odds_decimal"])
@@ -606,6 +629,9 @@ def scan_prop_ev(
                 # the alert/stake target.
                 if not _is_alertable_book(bookmaker_key, config):
                     diagnostics["dropped"]["non_alertable_bookmaker"] += 1
+                    continue
+                if _reported_liquidity_below_floor(quote, config):
+                    diagnostics["dropped"]["below_min_liquidity"] += 1
                     continue
                 try:
                     gross_decimal = float(quote["odds_decimal"])

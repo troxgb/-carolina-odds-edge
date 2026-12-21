@@ -745,6 +745,34 @@ class ExistingScannerBehaviorTests(unittest.TestCase):
             first_leg["liquidity_updated_at"], "2026-11-13T10:00:00Z"
         )
 
+    def test_arbitrage_excludes_started_events(self):
+        home = quote("A", "Home", 2.1)
+        away = quote("B", "Away", 2.1)
+        self.assertEqual(
+            len(find_arbitrage_opportunities([home, away], 300, rounding_step=1, now=NOW)),
+            1,
+        )
+        home["is_live"] = True
+        away["is_live"] = True
+        self.assertEqual(
+            find_arbitrage_opportunities([home, away], 300, rounding_step=1, now=NOW),
+            [],
+        )
+
+    def test_arbitrage_requires_leg_liquidity_to_cover_stakes(self):
+        home = quote("A", "Home", 2.1)
+        away = quote("B", "Away", 2.1)
+        home["liquidity"] = 100.0  # $150 stake exceeds reported size at price
+        self.assertEqual(
+            find_arbitrage_opportunities([home, away], 300, rounding_step=1, now=NOW),
+            [],
+        )
+        home["liquidity"] = 150.0
+        self.assertEqual(
+            len(find_arbitrage_opportunities([home, away], 300, rounding_step=1, now=NOW)),
+            1,
+        )
+
     def test_arbitrage_excludes_reference_only_game_quotes(self):
         kalshi_home = quote("Kalshi", "Home", 2.1)
         draftkings_away = quote("DraftKings", "Away", 2.1)

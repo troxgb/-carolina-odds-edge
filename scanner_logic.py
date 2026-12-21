@@ -2041,6 +2041,11 @@ def find_arbitrage_opportunities(
         # sharp blend; they are never arbitrage legs.
         if quote.get("reference_only"):
             continue
+        # Started/completed events can never be arbitraged (worker applies
+        # its own prestart guard on top; this keeps the engine safe alone).
+        started, _missing_start = _event_started(quote, now_utc)
+        if started:
+            continue
         # Prop-only feeds inform the +EV consensus elsewhere; they can never be
         # an arbitrage leg because the user cannot place the bet there.
         if is_player_prop_quote(quote) and not is_prop_alert_book(quote, config):
@@ -2238,6 +2243,17 @@ def find_arbitrage_opportunities(
             continue
         sized_total, stakes, profit, guaranteed_payout = sizing
         if profit < config.min_arb_guaranteed_profit_dollars - 1e-9:
+            continue
+        # A "guaranteed" arb is only executable if every leg fits inside the
+        # size actually reported at that price; otherwise the fill bleeds
+        # the edge away. Unreported size never blocks (retail books).
+        leg_liquidity_ok = True
+        for stake, (_selection, leg_quote) in zip(stakes, selection_rows):
+            available = _finite_positive(leg_quote.get("liquidity"))
+            if available is not None and float(stake) > available + 1e-9:
+                leg_liquidity_ok = False
+                break
+        if not leg_liquidity_ok:
             continue
 
         legs = []

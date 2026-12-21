@@ -388,10 +388,11 @@ $10.00 in profit.
   and the minimum, median, and maximum EV. Reported venue liquidity below the
   configured `min_liquidity_dollars` threshold is excluded; the default is
   `$25` (`$100` for NCAAB), and quotes without a liquidity value are not
-  filtered. PropLine only reports `liquidity` for its exchange books (Novig,
-  ProphetX) and Pinnacle, so the floor cannot gate DraftKings, FanDuel, BetMGM,
-  Fanatics, or theScore Bet — their only cap is the betting rules and the stake
-  limits below.
+  filtered. The same floor gates player-prop alert targets (and arbitrage
+  legs must fit inside their reported size; see below). PropLine only reports
+  `liquidity` for its exchange books (Novig, ProphetX) and Pinnacle, so the
+  floor cannot gate DraftKings, FanDuel, BetMGM, Fanatics, or theScore Bet —
+  their only cap is the betting rules and the stake limits below.
 - For non-push lines, EV is `(decimal odds * fair probability - 1) * 100`.
   For whole-number spread/total lines, the model estimates win, lose, and push
   probabilities and uses `win_p * (decimal odds - 1) - lose_p`; a push returns
@@ -411,7 +412,10 @@ $10.00 in profit.
   payload or manual input includes it. Player props match on event, market,
   player (ID, or normalized name when the ID is missing), and identical line;
   props without any player identity are ignored, selections must be Over and
-  Under, and one-way milestone outcomes such as `30+` are ignored. Arbitrage is
+  Under, and one-way milestone outcomes such as `30+` are ignored. Started or
+  completed events never arbitrage, and every leg must fit inside its
+  reported liquidity at the quoted price (unreported size never blocks).
+  Arbitrage is
   filtered by a $10.00 minimum guaranteed
   profit at the configured stake: after whole-dollar rounding, the opportunity
   is shown only when the minimum leg payout still clears the total stake by at

@@ -438,6 +438,44 @@ class PropScanTests(unittest.TestCase):
         self.assertTrue(result["opportunities"])
         self.assertEqual(result["diagnostics"]["dropped"].get("stale_quote", 0), 0)
 
+    def test_thin_reported_liquidity_drops_prop_target(self):
+        quotes = base_quotes()
+        for quote in quotes:
+            if quote["bookmaker_key"] == "fanduel" and quote["selection"] == "Over":
+                quote["liquidity"] = 10.0  # below the $25 floor
+        result = scan_prop_ev(quotes, now=NOW)
+        self.assertFalse(
+            any(
+                row["bookmaker_key"] == "fanduel" and row["selection"] == "Over"
+                for row in result["opportunities"]
+            )
+        )
+        self.assertEqual(
+            result["diagnostics"]["dropped"].get("below_min_liquidity", 0), 1
+        )
+
+        # Unreported liquidity never drops the target.
+        quotes = base_quotes()
+        result = scan_prop_ev(quotes, now=NOW)
+        self.assertTrue(
+            any(row["bookmaker_key"] == "fanduel" for row in result["opportunities"])
+        )
+
+    def test_ncaab_prop_target_uses_higher_liquidity_floor(self):
+        quotes = base_quotes()
+        for quote in quotes:
+            quote["sport"] = "NCAAB"
+            if quote["bookmaker_key"] == "fanduel" and quote["selection"] == "Over":
+                # $50 clears the generic $25 floor but not NCAAB's $100.
+                quote["liquidity"] = 50.0
+        result = scan_prop_ev(quotes, now=NOW)
+        self.assertFalse(
+            any(
+                row["bookmaker_key"] == "fanduel" and row["selection"] == "Over"
+                for row in result["opportunities"]
+            )
+        )
+
     def test_post_fee_price_reduces_ev(self):
         # Gross prophetx Over (+135) clears the lowered 4.0% floor against
         # the -110/-110 consensus; the post-fee net price (set to +110

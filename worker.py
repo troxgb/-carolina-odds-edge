@@ -3028,6 +3028,10 @@ def run_worker(
             opportunity, scanner_cfg
         ):
             continue
+        # Defense in depth: reference-only prediction-market game lines shape
+        # the sharp blend but can never be alert targets.
+        if opportunity.get("reference_only"):
+            continue
         if not in_ev_odds_range(opportunity):
             continue
         commence_time = opportunity.get("kickoff") or opportunity.get("commence_time")
