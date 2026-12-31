@@ -120,21 +120,50 @@ MAX_SCAN_LEAD_HOURS = 24
 
 # Per-sport lead time for *scanning*, capped by MAX_SCAN_LEAD_HOURS. Kept as a
 # dict so a sport can be narrowed further later without touching the scan loop.
+# NFL (72h) and NCAAF (48h) match their wider alert windows
+# (CONFIG.sport_alert_lead_hours) so Sunday/college lines are fetched early
+# enough to alert; quota gating still prioritizes imminent games.
 SPORT_SCAN_LEAD_HOURS = {
     "NBA": 24,
     "NCAAB": 24,
     "NHL": 24,
     "WNBA": 24,
-    "NFL": 24,
-    "NCAAF": 24,
+    "NFL": 72,
+    "NCAAF": 48,
     "UFC": 24,
 }
 
 
 def scan_lead_hours(sport: str) -> int:
-    """Lead time in hours for a sport, never exceeding the 24h scan window."""
+    """Lead time in hours for scanning a sport (follows its alert lead)."""
     lead = SPORT_SCAN_LEAD_HOURS.get(str(sport).upper(), MAX_SCAN_LEAD_HOURS)
-    return min(lead, MAX_SCAN_LEAD_HOURS)
+    return max(int(lead), int(alert_lead_hours_for_sport(sport)))
+
+
+def alert_lead_hours_for_sport(sport: Any) -> float:
+    """Per-sport alert lead (hours). Falls back to EV_ALERT_LEAD_HOURS."""
+    key = str(sport or "").strip().upper()
+    for name, hours in getattr(CONFIG, "sport_alert_lead_hours", ()):
+        if str(name).strip().upper() == key:
+            try:
+                value = float(hours)
+            except (TypeError, ValueError):
+                break
+            return value if math.isfinite(value) and value > 0 else EV_ALERT_LEAD_HOURS
+    return EV_ALERT_LEAD_HOURS
+
+
+def max_alert_lead_hours() -> float:
+    """Widest configured alert lead across sports (for slate opening)."""
+    leads = [EV_ALERT_LEAD_HOURS]
+    for _name, hours in getattr(CONFIG, "sport_alert_lead_hours", ()):
+        try:
+            value = float(hours)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value) and value > 0:
+            leads.append(value)
+    return max(leads)
 
 
 # ---------------------------------------------------------------------------
@@ -585,8 +614,8 @@ def sport_alert_lead_window(
     Returns ``None`` when the slate is empty so callers can fall back to the
     static clock blocks.
     """
-    lead = EV_ALERT_LEAD_HOURS if lead_hours is None else lead_hours
-    horizon = now_utc + timedelta(hours=MAX_SCAN_LEAD_HOURS)
+    lead = alert_lead_hours_for_sport(sport) if lead_hours is None else lead_hours
+    horizon = now_utc + timedelta(hours=scan_lead_hours(sport))
     kickoffs = []
     for event in events or []:
         if event.get("completed"):
@@ -1347,7 +1376,9 @@ def _escaped(value: Any) -> str:
 # Empirical grade adjustments from settled December 2026 props (940 settled,
 # flat-stake): sport x market ROI shrunk toward the pooled mean. Only cells
 # with n >= 15 settled bets adjust the grade; everything else is neutral (0).
-# Mainlines are ungraded (no settled mainline sample yet).
+# Mainline adjustments are fitted the same way from settled mainline alerts
+# (see refit_grades.py); both tables refit every
+# CONFIG.grading_refit_every_settled newly settled bets.
 _MARKET_GRADE_ADJUSTMENTS: dict[tuple[str, str], float] = {
     ("NBA", "player_points_rebounds"): 6.0,
     ("NBA", "player_threes"): 4.0,
@@ -1359,6 +1390,17 @@ _MARKET_GRADE_ADJUSTMENTS: dict[tuple[str, str], float] = {
     ("NBA", "player_rebounds"): -1.0,
     ("NFL", "player_receptions"): -6.0,
     ("NHL", "player_blocked_shots"): -6.0,
+}
+
+# Settled-mainline adjustments (game_results-settled ledger alerts, first fit
+# 2026-12-31 via refit_grades.py: 107 settled mainlines). Keys are
+# (sport, base market_key); cells with n >= 15 settled bets only.
+_MAINLINE_MARKET_GRADE_ADJUSTMENTS: dict[tuple[str, str], float] = {
+    ("NBA", "h2h"): 5.0,
+    ("NCAAB", "h2h"): -4.0,
+    ("NCAAB", "totals"): 4.0,
+    ("NCAAF", "totals"): 1.0,
+    ("NHL", "totals"): -7.0,
 }
 
 
@@ -1384,13 +1426,13 @@ def _ev_grade_base(ev_pct: float) -> float:
 def _alert_grade(opp: dict[str, Any]) -> int | None:
     """0-100 quality grade for an alert row; None when ungradeable.
 
-    Inputs: reported EV (inverted-U, above), alert book (ProphetX/Novig
-    targets historically underperformed; -6), side (Over props lagged
-    Under by ~8pp ROI in settling; -4), and shrunk sport x market
-    adjustments. Mainline rows have no settled sample and return None.
+    Props: EV inverted-U + ProphetX/Novig target penalty (-6) + Over-side
+    penalty (-4) + shrunk sport x market adjustments. Mainlines: same EV
+    curve (fitted on settled props as the only sample) + shrunk mainline
+    market adjustments only — no book/side penalties, which were prop-
+    specific findings. Both refit via refit_grades.py every
+    CONFIG.grading_refit_every_settled newly settled bets.
     """
-    if not is_player_prop_quote(opp):
-        return None
     try:
         ev_pct = float(opp.get("ev_pct", 0.0))
     except (TypeError, ValueError):
@@ -1398,14 +1440,17 @@ def _alert_grade(opp: dict[str, Any]) -> int | None:
     if not math.isfinite(ev_pct):
         return None
     grade = _ev_grade_base(ev_pct)
-    book_key = str(opp.get("bookmaker_key") or "").strip().casefold()
-    if book_key in ("prophetx", "novig"):
-        grade -= 6.0
-    if str(opp.get("selection") or "").strip().casefold() == "over":
-        grade -= 4.0
     sport = str(opp.get("sport") or "").strip().upper()
     market_key = str(opp.get("market_key") or "").split(":", 1)[0].casefold()
-    grade += _MARKET_GRADE_ADJUSTMENTS.get((sport, market_key), 0.0)
+    if is_player_prop_quote(opp):
+        book_key = str(opp.get("bookmaker_key") or "").strip().casefold()
+        if book_key in ("prophetx", "novig"):
+            grade -= 6.0
+        if str(opp.get("selection") or "").strip().casefold() == "over":
+            grade -= 4.0
+        grade += _MARKET_GRADE_ADJUSTMENTS.get((sport, market_key), 0.0)
+    else:
+        grade += _MAINLINE_MARKET_GRADE_ADJUSTMENTS.get((sport, market_key), 0.0)
     return max(0, min(100, int(round(grade))))
 
 
@@ -2367,7 +2412,7 @@ def build_ev_alert_slates(
         last_kickoff = max(kickoffs)
         slates[day_start] = EvAlertSlate(
             day=day_start.date().isoformat(),
-            open_at=first_kickoff - timedelta(hours=SLATE_LEAD_HOURS),
+            open_at=first_kickoff - timedelta(hours=max_alert_lead_hours()),
             close_at=last_kickoff - timedelta(minutes=CONFIG.prestart_guard_minutes),
             first_kickoff=first_kickoff,
             last_kickoff=last_kickoff,
@@ -2393,7 +2438,7 @@ def in_ev_alert_window(opportunity: dict[str, Any], now_utc: datetime) -> bool:
     return (
         CONFIG.prestart_guard_minutes
         <= minutes
-        <= EV_ALERT_LEAD_HOURS * 60
+        <= alert_lead_hours_for_sport(opportunity.get("sport")) * 60
     )
 
 
@@ -2834,7 +2879,7 @@ def run_worker(
             sport,
             events_by_sport.get(sport, []) or [],
             now_utc,
-            EV_ALERT_LEAD_HOURS,
+            alert_lead_hours_for_sport(sport),
         )
         for sport in scan_sports
     }

@@ -40,12 +40,13 @@ evaluated by the prop +EV engine, and they also feed the prop arbitrage check.
 The prop +EV floor is 6.0% (the mainline +EV floor stays at 4.0%), with a +1.0pp
 premium on Over-side props and a `verify` flag at reported EV ≥ 12% (large
 reported edges proved to be stale-line artifacts in settled-data analysis:
-the 5-6% bucket lost money while 6-12% ran +13-16%). Prop alerts also carry
-a 0-100 `Grade` calibrated from that settled history: an inverted-U in
-reported EV peaking at 8-12%, minus adjustments for Over sides and
-Novig/ProphetX targets, plus shrunk sport×market empirical adjustments
-(only cells with ≥15 settled bets). Mainline alerts are ungraded until a
-settled mainline sample exists. Prop-only
+the 5-6% bucket lost money while 6-12% ran +13-16%). Alerts (props and
+mainlines) carry a 0-100 `Grade` calibrated from settled history: an
+inverted-U in reported EV peaking at 8-12%, minus prop adjustments for
+Over sides and Novig/ProphetX targets, plus shrunk sport×market empirical
+adjustments (only cells with ≥15 settled bets) fitted per class by
+`refit_grades.py` every 500 newly settled bets
+(`CONFIG.grading_refit_every_settled`). Prop-only
 feeds (Kalshi, BetRivers, Bovada, Unibet, Underdog, plus Stoiximan, Elabet,
 Sportzino, Superbet RO, Hard Rock Bet, Tonybet, ReBet, and Polymarket US) were
 added after verifying they carry clean two-sided main-line quotes for the
@@ -73,13 +74,15 @@ remaining sports from being attempted.
 
 ### Scan timing
 
-A sport is fetched only when it has a live event or a kickoff inside the next
-24 hours (`MAX_SCAN_LEAD_HOURS = 24` in `worker.py`; `SPORT_SCAN_LEAD_HOURS`
-can narrow a sport further). Alerts are already gated to 3h before kickoff, so
-polling a sport whose next game is days away spends `/odds` credits on lines
-that cannot produce an alert. This is a quota optimization: a sport with no
-game today or overnight is logged and skipped. When no sport qualifies, the
-previous cached scan is used as a fallback rather than fetching an empty slate.
+A sport is fetched only when it has a live event or a kickoff inside its scan
+lead (`SPORT_SCAN_LEAD_HOURS` in `worker.py`, following the per-sport alert
+lead: NFL 72h, NCAAF 48h, others 24h; `MAX_SCAN_LEAD_HOURS` is the floor).
+Alerts are gated per sport to `CONFIG.sport_alert_lead_hours` (NFL 72h,
+NCAAF 48h, others 3h) before kickoff, so polling a sport whose next game is
+outside its lead spends `/odds` credits on lines that cannot produce an
+alert. This is a quota optimization: a sport with no game inside its lead is
+logged and skipped. When no sport qualifies, the previous cached scan is
+used as a fallback rather than fetching an empty slate.
 
 ### Sport alert windows
 

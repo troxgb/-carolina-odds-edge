@@ -86,6 +86,27 @@ class EvAlertWindowTests(unittest.TestCase):
         self.assertFalse(worker.in_ev_alert_window(missing, NOW))
         self.assertFalse(worker.in_ev_alert_window(bad, NOW))
 
+    def test_per_sport_alert_leads_nfl_72h_ncaaf_48h(self):
+        self.assertEqual(worker.alert_lead_hours_for_sport("NFL"), 72.0)
+        self.assertEqual(worker.alert_lead_hours_for_sport("NCAAF"), 48.0)
+        self.assertEqual(worker.alert_lead_hours_for_sport("NBA"), worker.EV_ALERT_LEAD_HOURS)
+        self.assertEqual(worker.max_alert_lead_hours(), 72.0)
+
+        nfl_now = utc(2026, 11, 20, 18, 0)  # Friday 1 PM ET
+        nfl_opp = ev_opp(
+            "DraftKings", 6.0, kickoff=utc(2026, 11, 22, 18, 0).isoformat()
+        )
+        nfl_opp["sport"] = "NFL"
+        # 48h before a Sunday kickoff: inside the NFL window, outside NBA's.
+        self.assertTrue(worker.in_ev_alert_window(nfl_opp, nfl_now))
+        nba_opp = dict(nfl_opp, sport="NBA")
+        self.assertFalse(worker.in_ev_alert_window(nba_opp, nfl_now))
+
+        ncaaf_opp = dict(nfl_opp, sport="NCAAF")
+        self.assertTrue(worker.in_ev_alert_window(ncaaf_opp, nfl_now))
+        too_early = utc(2026, 11, 20, 17, 0)  # 49h before kickoff
+        self.assertFalse(worker.in_ev_alert_window(ncaaf_opp, too_early))
+
 
 class EvSlateTests(unittest.TestCase):
     def test_slate_uses_first_and_last_game_of_the_day(self):
@@ -100,7 +121,7 @@ class EvSlateTests(unittest.TestCase):
         self.assertEqual(slate.day, "2026-11-19")
         self.assertEqual(slate.first_kickoff, utc(2026, 11, 19, 18, 0))
         self.assertEqual(slate.last_kickoff, utc(2026, 11, 20, 3, 0))
-        self.assertEqual(slate.open_at, utc(2026, 11, 19, 15, 0))
+        self.assertEqual(slate.open_at, utc(2026, 11, 16, 18, 0))  # widest alert lead (NFL 72h)
         self.assertEqual(slate.close_at, utc(2026, 11, 20, 2, 30))
 
     def test_one_am_game_stays_with_the_prior_evening(self):
@@ -154,7 +175,10 @@ class EvSlateTests(unittest.TestCase):
             ["2026-11-19", "2026-11-20"],
         )
 
-    def test_shorter_slate_lead_delays_the_first_game(self):
+    def test_slate_opens_at_widest_alert_lead(self):
+        # The slate opens max_alert_lead_hours() before the first game so
+        # NFL (72h) bets are inside the slate when their window opens; the
+        # per-bet window (NBA 3h here) still gates each individual bet.
         early = utc(2026, 11, 19, 18, 0)  # 1:00 PM ET
         late = utc(2026, 11, 20, 0, 0)  # 7:00 PM ET
         sources = [
@@ -164,15 +188,23 @@ class EvSlateTests(unittest.TestCase):
         opp = ev_opp("DraftKings", 5.0, kickoff=early.isoformat())
         eleven_am = utc(2026, 11, 19, 16, 0)
 
+        # 11:00 AM ET is 2h before the 1 PM game: inside both windows.
         self.assertTrue(
             worker.ev_alert_eligible(
                 opp, worker.build_ev_alert_slates(sources), eleven_am
             )
         )
+        # The slate itself opens 72h before the first kickoff (NFL lead),
+        # so SLATE_LEAD_HOURS no longer delays opening; the per-bet 3h
+        # window gates instead (4h before kickoff is still ineligible).
         with patch.object(worker, "SLATE_LEAD_HOURS", 1.0):
             short_slates = worker.build_ev_alert_slates(sources)
+            self.assertEqual(
+                next(iter(short_slates.values())).open_at,
+                early - timedelta(hours=worker.max_alert_lead_hours()),
+            )
             self.assertFalse(
-                worker.ev_alert_eligible(opp, short_slates, eleven_am)
+                worker.ev_alert_eligible(opp, short_slates, utc(2026, 11, 19, 14, 0))
             )
             self.assertTrue(
                 worker.ev_alert_eligible(

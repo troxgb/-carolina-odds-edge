@@ -506,19 +506,22 @@ class WorkerTests(unittest.TestCase):
         self.assertLess(cheap, base)
         self.assertTrue(0 <= cheap <= 100)
 
-    def test_alert_grade_skips_mainlines_and_bad_ev(self):
+    def test_alert_grade_skips_bad_ev_and_grades_mainlines(self):
         mainline = self._grade_fixture(is_player_prop=False, market_key="h2h")
-        self.assertIsNone(_alert_grade(mainline))
+        # Mainlines grade on the EV curve + settled-mainline adjustments
+        # (NBA h2h +5 from the first refit): 10% EV base 86.5 + 5 = 91.5
+        # -> 92 (banker's rounding), no prop book/side penalties.
+        self.assertEqual(_alert_grade(mainline), 92)
         self.assertIsNone(_alert_grade(self._grade_fixture(ev_pct="bad")))
 
-    def test_prop_alert_shows_grade_mainline_does_not(self):
+    def test_prop_and_mainline_alerts_both_show_grade(self):
         text = format_telegram_alert(self._grade_fixture())
         self.assertIn("· Grade 78", text)
 
         mainline_text = format_telegram_alert(
             self._grade_fixture(is_player_prop=False, market_key="h2h")
         )
-        self.assertNotIn("Grade", mainline_text)
+        self.assertIn("· Grade ", mainline_text)
 
     def test_alert_lists_required_min_bet(self):
         opp = {
@@ -584,7 +587,8 @@ class WorkerTests(unittest.TestCase):
     def test_sport_scan_lead_windows(self):
         now = datetime(2026, 11, 23, 18, 0, tzinfo=timezone.utc)
         self.assertEqual(scan_lead_hours("NBA"), 24)
-        self.assertEqual(scan_lead_hours("NFL"), 24)
+        self.assertEqual(scan_lead_hours("NFL"), 72)
+        self.assertEqual(scan_lead_hours("NCAAF"), 48)
         self.assertEqual(scan_lead_hours("UFC"), 24)
         self.assertTrue(
             sport_has_event_in_window(

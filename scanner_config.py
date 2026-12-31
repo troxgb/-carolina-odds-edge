@@ -139,6 +139,19 @@ class ScannerConfig:
     # closes both windows before the game starts.
     slate_lead_hours: float = 3.0
     ev_alert_lead_hours: float = 3.0
+    # Per-sport alert leads (hours before kickoff). Defaults to
+    # ev_alert_lead_hours; NFL opens Sunday lines early so its props and
+    # mainlines alert up to 72h out, NCAAF 48h. The scan window follows the
+    # alert lead per sport (see worker.SPORT_SCAN_LEAD_HOURS) so games are
+    # actually fetched that early; quota gating still trims by priority.
+    sport_alert_lead_hours: tuple[tuple[str, float], ...] = (
+        ("NFL", 72.0),
+        ("NCAAF", 48.0),
+    )
+    # Grade refit cadence (Option D): refit the empirical grade constants in
+    # worker.py after this many newly settled bets (props + mainlines).
+    # Enforced by refit_grades.py output + review, not at runtime.
+    grading_refit_every_settled: int = 500
     # Arbitrage alerts are shown only when the rounded stakes still guarantee
     # at least this much profit. This is a floor, not a cap.
     min_arb_guaranteed_profit_dollars: float = 10.0
