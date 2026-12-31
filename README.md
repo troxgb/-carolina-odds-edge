@@ -37,7 +37,10 @@ triple-double, first basket, etc.) are deliberately excluded because the engine
 only prices true two-sided Over/Under markets.
 Two-sided main-line props are de-vigged into a sharp-weighted consensus and
 evaluated by the prop +EV engine, and they also feed the prop arbitrage check.
-The prop +EV floor is 5.0% (the mainline +EV floor stays at 4.0%). Prop-only
+The prop +EV floor is 6.0% (the mainline +EV floor stays at 4.0%), with a +1.0pp
+premium on Over-side props and a `verify` flag at reported EV ≥ 12% (large
+reported edges proved to be stale-line artifacts in settled-data analysis:
+the 5-6% bucket lost money while 6-12% ran +13-16%). Prop-only
 feeds (Kalshi, BetRivers, Bovada, Unibet, Underdog, plus Stoiximan, Elabet,
 Sportzino, Superbet RO, Hard Rock Bet, Tonybet, ReBet, and Polymarket US) were
 added after verifying they carry clean two-sided main-line quotes for the

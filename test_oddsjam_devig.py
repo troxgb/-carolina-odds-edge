@@ -227,8 +227,11 @@ class PropScanTests(unittest.TestCase):
         )
 
     def test_legal_third_tier_books_can_be_alert_targets(self):
+        # BetMGM Over +135 clears the Over floor (6.0 + 1.0 premium) against
+        # the -110/-110 consensus; this test targets book eligibility, not
+        # the floor, so widen the price to stay clear of both.
         result = scan_prop_ev(
-            base_quotes(third_book="betmgm", third_over=120, third_under=-150),
+            base_quotes(third_book="betmgm", third_over=135, third_under=-165),
             now=NOW,
         )
         self.assertTrue(
@@ -475,6 +478,60 @@ class PropScanTests(unittest.TestCase):
                 for row in result["opportunities"]
             )
         )
+
+    def test_over_side_requires_floor_plus_premium(self):
+        # Default config: floor 6.0, Over premium +1.0 -> Overs need 7.0%.
+        # Construct a case where the target Over EV sits between 6 and 7:
+        # it must be suppressed by the premium, while the mirrored Under
+        # at the same EV clears the plain 6.0 floor. The premium is set to
+        # zero as the control to prove the premium alone does the work.
+        over_quotes = base_quotes(third_over=118, third_under=-152)
+        with_premium = scan_prop_ev(over_quotes, now=NOW)
+        over_ev = None
+        without_premium = scan_prop_ev(
+            over_quotes,
+            config=replace(CONFIG, prop_over_min_ev_premium_pct=0.0),
+            now=NOW,
+        )
+        row = next(
+            (
+                r
+                for r in without_premium["opportunities"]
+                if r["bookmaker_key"] == "fanduel" and r["selection"] == "Over"
+            ),
+            None,
+        )
+        self.assertIsNotNone(row)
+        over_ev = row["ev_pct"]
+        self.assertTrue(6.0 <= over_ev < 7.0, f"fixture EV={over_ev}")
+        self.assertFalse(
+            any(
+                r["bookmaker_key"] == "fanduel" and r["selection"] == "Over"
+                for r in with_premium["opportunities"]
+            )
+        )
+
+        under_quotes = base_quotes(third_over=-152, third_under=118)
+        under_result = scan_prop_ev(under_quotes, now=NOW)
+        self.assertTrue(
+            any(
+                r["bookmaker_key"] == "fanduel" and r["selection"] == "Under"
+                for r in under_result["opportunities"]
+            )
+        )
+
+    def test_verify_flag_on_very_large_reported_ev(self):
+        quotes = base_quotes(third_over=250, third_under=-400)
+        result = scan_prop_ev(
+            quotes, config=replace(CONFIG, prop_min_ev_pct=0.0), now=NOW
+        )
+        over = next(
+            row
+            for row in result["opportunities"]
+            if row["bookmaker_key"] == "fanduel" and row["selection"] == "Over"
+        )
+        self.assertGreaterEqual(over["ev_pct"], CONFIG.prop_verify_ev_pct)
+        self.assertIn("verify", over["flags"])
 
     def test_post_fee_price_reduces_ev(self):
         # Gross prophetx Over (+135) clears the lowered 4.0% floor against

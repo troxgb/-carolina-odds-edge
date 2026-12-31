@@ -80,7 +80,7 @@ class PropLineApiTests(unittest.TestCase):
             # Prop-only feeds are never alert targets.
             self.assertNotIn(key, CONFIG.prop_alert_bookmakers)
         # Weights follow the accuracy-derived tiers in scanner_config
-        # (90-day PropLine skill_bp, 2026-12-21): Polymarket US is Tier A,
+        # (90-day PropLine skill_bp, 2026-12-31): Polymarket US is Tier A,
         # Elabet/Hard Rock Tier B, Sportzino/Tonybet/ReBet/Superbet RO
         # Tier C, and Stoiximan Tier D.
         expected_weights = {

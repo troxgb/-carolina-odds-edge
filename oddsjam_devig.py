@@ -441,6 +441,10 @@ def _opportunity(
         flags.append("sharp-book")
     else:
         flags.append("soft-book")
+    if ev_pct >= float(getattr(config, "prop_verify_ev_pct", 12.0)):
+        # Very large reported edges are a stale-line signature in settled
+        # data; flag for verification (still alerted, like mainlines).
+        flags.append("verify")
     line = _line_value(quote)
     row = {
         **quote,
@@ -661,7 +665,10 @@ def scan_prop_ev(
                     fair_probability * (net_decimal - 1)
                     - (1 - fair_probability)
                 ) * 100
-                if ev_pct < config.prop_min_ev_pct:
+                side_floor = float(config.prop_min_ev_pct)
+                if side == _OVER:
+                    side_floor += float(config.prop_over_min_ev_premium_pct)
+                if ev_pct < side_floor:
                     diagnostics["dropped"]["below_min_ev"] += 1
                     continue
                 opportunities.append(

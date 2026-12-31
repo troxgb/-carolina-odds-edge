@@ -175,49 +175,65 @@ class ScannerConfig:
     # Props get their own +EV path because no single book prices every player.
     # Each two-sided main line is de-vigged (multiplicative + power, lower fair
     # probability) and blended with sharp-weighted consensus. The prop +EV
-    # floor is 5.0% (higher than the 4.0% mainline +EV floor).
-    prop_min_ev_pct: float = 5.0
+    # floor is 6.0% (higher than the 4.0% mainline +EV floor); see the
+    # settled-results note above prop_book_weights for the calibration basis.
+    prop_min_ev_pct: float = 6.0
+    # Over-side props ran ~8pp behind Under-side in December settling
+    # (Over -2.3% vs Under +6.2% ROI); Overs must clear floor + this premium.
+    prop_over_min_ev_premium_pct: float = 1.0
+    # Reported EV at/above this is flagged "verify" (possible stale line)
+    # instead of being ranked as the best edge; it still alerts.
+    prop_verify_ev_pct: float = 12.0
     prop_min_consensus_books: int = 3
     prop_ev_american_min: int = -250
     prop_ev_american_max: int = 200
     # Weighted-median outlier clamp, in probability points, before averaging.
     prop_outlier_clamp: float = 0.05
-    # Consensus weights by book, re-derived 2026-12-21 from PropLine's 90-day
+    # Consensus weights by book, re-derived 2026-12-31 from PropLine's 90-day
     # prop-pricing accuracy (skill_bp = Brier skill vs the market consensus;
-    # higher is sharper; window rolled ~10 days since 2026-12-11):
-    #   A (skill >= -1bp, weight 1.50): polymarket_us, kalshi
-    #   B (-3..-1bp, 1.25): hardrock, fanatics, pinnacle, elabet, novig
-    #   C (-7..-3bp, 1.00): thescorebet, draftkings, betmgm, sportzino,
-    #       betrivers, unibet, superbet_ro, prophetx, bovada, tonybet, rebet,
+    # higher is sharper; window rolled ~10 days since 2026-12-21):
+    #   A (skill >= -1bp, weight 1.50): polymarket_us (+5.0), kalshi (+2.2)
+    #   B (-3..-1bp, 1.25): novig (-1.6), hardrock (-2.1), pinnacle (-2.5),
+    #       elabet (-2.7), thescorebet (-3.0 borderline)
+    #   C (-7..-3bp, 1.00): draftkings, betmgm, fanatics, sportzino,
+    #       superbet_ro, betrivers, prophetx, unibet, tonybet, rebet, bovada,
     #       and underdog (unscored by PropLine; kept at the 1.00 baseline)
-    #   D (< -7bp, 0.75): fanduel, stoiximan
-    # Novig/NHL and Polymarket US/NBA remain per-sport standouts, but global
-    # tiers are kept (NCAAB has only ~4.5k graded props in 90d).
+    #   D (< -7bp, 0.75): fanduel (-9.1), stoiximan (-14.1)
+    # Fanatics (-4.1, was B) and Bovada (-7.1, was C) crossed bands this
+    # window; Novig rose to in_line overall (-1.6) on NHL strength.
+    # Also settled December 2026 tracking results (940 props settled): the
+    # full portfolio ran +1.85% ROI flat-stake vs 7.65% mean reported EV, and
+    # the 5-6% reported-EV bucket lost -8.6% (n=400) while 6-12% ran
+    # +13..+16% and 12%+ lost -11.8% (stale-line signature). Hence the prop
+    # EV floor moves 5.0 -> 6.0 and reported EV >= 12% is flagged "verify"
+    # (still alerted, same as mainline verify_ev_pct semantics) rather than
+    # treated as extra edge; Over-side props underperformed Under by ~8pp
+    # ROI, so they carry a +1pp floor premium:
     # Weights only shape the fair-price consensus; alert targets are limited
     # to prop_alert_bookmakers below. Caesars/Bet365/Circa are paid-tier only
     # and are intentionally absent. The additional prop-only feeds (Stoiximan,
     # Elabet, Sportzino, Superbet RO, Hard Rock Bet, Tonybet, ReBet,
     # Polymarket US) price consensus only and are never alert targets.
     prop_book_weights: tuple[tuple[str, float], ...] = (
-        ("kalshi", 1.50),
         ("polymarket_us", 1.50),
-        ("hardrock", 1.25),
-        ("fanatics", 1.25),
-        ("elabet", 1.25),
+        ("kalshi", 1.50),
         ("novig", 1.25),
+        ("hardrock", 1.25),
         ("pinnacle", 1.25),
-        ("betmgm", 1.00),
-        ("thescorebet", 1.00),
+        ("elabet", 1.25),
+        ("thescorebet", 1.25),
         ("draftkings", 1.00),
+        ("betmgm", 1.00),
+        ("fanatics", 1.00),
         ("sportzino", 1.00),
-        ("betrivers", 1.00),
-        ("unibet", 1.00),
-        ("prophetx", 1.00),
-        ("tonybet", 1.00),
-        ("bovada", 1.00),
-        ("rebet", 1.00),
-        ("underdog", 1.00),
         ("superbet_ro", 1.00),
+        ("betrivers", 1.00),
+        ("prophetx", 1.00),
+        ("unibet", 1.00),
+        ("tonybet", 1.00),
+        ("rebet", 1.00),
+        ("bovada", 0.75),
+        ("underdog", 1.00),
         ("fanduel", 0.75),
         ("stoiximan", 0.75),
     )
