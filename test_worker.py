@@ -36,6 +36,8 @@ from worker import (
     format_telegram_arbitrage_alert,
     format_welcome_guide,
     _ev_rank,
+    _alert_grade,
+    _ev_grade_base,
     _max_retry_after_seconds,
     alert_window_label,
     get_api_keys,
@@ -445,6 +447,78 @@ class WorkerTests(unittest.TestCase):
         )
         self.assertIn("💰 <b>FanDuel</b> +120 · <b>+10.4% EV</b>", fanduel)
         self.assertNotIn("(2.20)", fanduel)
+
+    def _grade_fixture(self, **overrides):
+        opp = {
+            "sport": "NBA",
+            "matchup": "Boston Celtics vs Dallas Mavericks",
+            "market": "Player Points",
+            "market_key": "player_points",
+            "selection": "Over",
+            "line": 24.5,
+            "player_name": "Jayson Tatum",
+            "player_id": "nba:1629029",
+            "is_player_prop": True,
+            "odds_american": 120,
+            "odds_decimal": 2.2,
+            "sportsbook": "FanDuel",
+            "bookmaker_key": "fanduel",
+            "ev_pct": 10.0,
+            "fair_probability": 0.5,
+            "kelly_stake": 12.0,
+        }
+        opp.update(overrides)
+        return opp
+
+    def test_ev_grade_base_is_inverted_u(self):
+        # Ramps up through the 6-12% sweet spot, decays past 12% (stale-line
+        # signature in settled data).
+        self.assertAlmostEqual(_ev_grade_base(4.0), 30.0)
+        self.assertAlmostEqual(_ev_grade_base(6.0), 57.5)
+        self.assertAlmostEqual(_ev_grade_base(8.0), 85.0)
+        self.assertAlmostEqual(_ev_grade_base(12.0), 88.0)
+        self.assertAlmostEqual(_ev_grade_base(16.0), 66.5)
+        self.assertAlmostEqual(_ev_grade_base(25.0), 45.0)
+        self.assertGreater(_ev_grade_base(10.0), _ev_grade_base(5.0))
+        self.assertLess(_ev_grade_base(20.0), _ev_grade_base(10.0))
+
+    def test_alert_grade_applies_book_side_and_market_adjustments(self):
+        base = _alert_grade(self._grade_fixture())
+        # 10% EV base ~86.5, Over -4, NBA player_points -4 -> ~78
+        self.assertEqual(base, 78)
+
+        under = _alert_grade(self._grade_fixture(selection="Under"))
+        self.assertEqual(under, base + 4)
+
+        prophetx = _alert_grade(
+            self._grade_fixture(
+                sportsbook="ProphetX", bookmaker_key="prophetx", selection="Under"
+            )
+        )
+        self.assertLess(prophetx, under)
+
+        threes = _alert_grade(
+            self._grade_fixture(market_key="player_threes", selection="Under")
+        )
+        self.assertGreater(threes, under)
+
+        cheap = _alert_grade(self._grade_fixture(ev_pct=5.0))
+        self.assertLess(cheap, base)
+        self.assertTrue(0 <= cheap <= 100)
+
+    def test_alert_grade_skips_mainlines_and_bad_ev(self):
+        mainline = self._grade_fixture(is_player_prop=False, market_key="h2h")
+        self.assertIsNone(_alert_grade(mainline))
+        self.assertIsNone(_alert_grade(self._grade_fixture(ev_pct="bad")))
+
+    def test_prop_alert_shows_grade_mainline_does_not(self):
+        text = format_telegram_alert(self._grade_fixture())
+        self.assertIn("· Grade 78", text)
+
+        mainline_text = format_telegram_alert(
+            self._grade_fixture(is_player_prop=False, market_key="h2h")
+        )
+        self.assertNotIn("Grade", mainline_text)
 
     def test_alert_lists_required_min_bet(self):
         opp = {

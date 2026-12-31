@@ -1344,6 +1344,77 @@ def _escaped(value: Any) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
 
 
+# Empirical grade adjustments from settled December 2026 props (940 settled,
+# flat-stake): sport x market ROI shrunk toward the pooled mean. Only cells
+# with n >= 15 settled bets adjust the grade; everything else is neutral (0).
+# Mainlines are ungraded (no settled mainline sample yet).
+_MARKET_GRADE_ADJUSTMENTS: dict[tuple[str, str], float] = {
+    ("NBA", "player_points_rebounds"): 6.0,
+    ("NBA", "player_threes"): 4.0,
+    ("NBA", "player_assists"): 3.0,
+    ("NHL", "player_shots_on_goal"): 3.0,
+    ("NBA", "player_rebounds_assists"): 2.0,
+    ("NBA", "player_points"): -4.0,
+    ("NBA", "player_points_assists"): -4.0,
+    ("NBA", "player_rebounds"): -1.0,
+    ("NFL", "player_receptions"): -6.0,
+    ("NHL", "player_blocked_shots"): -6.0,
+}
+
+
+def _ev_grade_base(ev_pct: float) -> float:
+    """0-100 base grade from reported EV, peaking in the 6-12% sweet spot.
+
+    Calibrated to settled buckets (5-6% lost money; 6-12% ran +13-16%;
+    12%+ degraded on stale lines): ramps 30->85 across 4->8% EV, plateaus
+    85-88 across 8-12%, then decays to 45 by 20%+ (stale-line penalty).
+    """
+    ev = float(ev_pct)
+    if ev < 4.0:
+        return max(0.0, 30.0 - (4.0 - ev) * 10.0)
+    if ev < 8.0:
+        return 30.0 + (ev - 4.0) * (85.0 - 30.0) / 4.0
+    if ev < 12.0:
+        return 85.0 + (ev - 8.0) * (88.0 - 85.0) / 4.0
+    if ev < 20.0:
+        return 88.0 - (ev - 12.0) * (88.0 - 45.0) / 8.0
+    return 45.0
+
+
+def _alert_grade(opp: dict[str, Any]) -> int | None:
+    """0-100 quality grade for an alert row; None when ungradeable.
+
+    Inputs: reported EV (inverted-U, above), alert book (ProphetX/Novig
+    targets historically underperformed; -6), side (Over props lagged
+    Under by ~8pp ROI in settling; -4), and shrunk sport x market
+    adjustments. Mainline rows have no settled sample and return None.
+    """
+    if not is_player_prop_quote(opp):
+        return None
+    try:
+        ev_pct = float(opp.get("ev_pct", 0.0))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(ev_pct):
+        return None
+    grade = _ev_grade_base(ev_pct)
+    book_key = str(opp.get("bookmaker_key") or "").strip().casefold()
+    if book_key in ("prophetx", "novig"):
+        grade -= 6.0
+    if str(opp.get("selection") or "").strip().casefold() == "over":
+        grade -= 4.0
+    sport = str(opp.get("sport") or "").strip().upper()
+    market_key = str(opp.get("market_key") or "").split(":", 1)[0].casefold()
+    grade += _MARKET_GRADE_ADJUSTMENTS.get((sport, market_key), 0.0)
+    return max(0, min(100, int(round(grade))))
+
+
+def _grade_suffix(opp: dict[str, Any]) -> str:
+    """Compact ' · Grade 82' suffix for the alert money line ('' if none)."""
+    grade = _alert_grade(opp)
+    return f" · Grade {grade}" if grade is not None else ""
+
+
 _SPORT_EMOJIS = {
     "NBA": "🏀",
     "WNBA": "🏀",
@@ -1469,7 +1540,7 @@ def format_telegram_alert(opp: dict[str, Any]) -> str:
         f"{header}\n\n"
         f"{_sport_emoji(opp.get('sport'))} <b>{sport}</b> · {matchup}\n"
         f"🎯 {bet_line}\n"
-        f"💰 <b>{sportsbook}</b> {odds_str} · <b>+{ev_pct:.1f}% EV</b>\n"
+        f"💰 <b>{sportsbook}</b> {odds_str} · <b>+{ev_pct:.1f}% EV</b>{_grade_suffix(opp)}\n"
         f"{stake_line}"
     )
 

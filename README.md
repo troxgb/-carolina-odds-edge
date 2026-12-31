@@ -40,7 +40,12 @@ evaluated by the prop +EV engine, and they also feed the prop arbitrage check.
 The prop +EV floor is 6.0% (the mainline +EV floor stays at 4.0%), with a +1.0pp
 premium on Over-side props and a `verify` flag at reported EV ≥ 12% (large
 reported edges proved to be stale-line artifacts in settled-data analysis:
-the 5-6% bucket lost money while 6-12% ran +13-16%). Prop-only
+the 5-6% bucket lost money while 6-12% ran +13-16%). Prop alerts also carry
+a 0-100 `Grade` calibrated from that settled history: an inverted-U in
+reported EV peaking at 8-12%, minus adjustments for Over sides and
+Novig/ProphetX targets, plus shrunk sport×market empirical adjustments
+(only cells with ≥15 settled bets). Mainline alerts are ungraded until a
+settled mainline sample exists. Prop-only
 feeds (Kalshi, BetRivers, Bovada, Unibet, Underdog, plus Stoiximan, Elabet,
 Sportzino, Superbet RO, Hard Rock Bet, Tonybet, ReBet, and Polymarket US) were
 added after verifying they carry clean two-sided main-line quotes for the
