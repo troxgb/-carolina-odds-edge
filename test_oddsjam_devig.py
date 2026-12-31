@@ -521,7 +521,9 @@ class PropScanTests(unittest.TestCase):
         )
 
     def test_verify_flag_on_very_large_reported_ev(self):
-        quotes = base_quotes(third_over=250, third_under=-400)
+        # +200 is the top of the prop odds band; against -110/-110
+        # consensus it still prices above the 12% verify threshold.
+        quotes = base_quotes(third_over=200, third_under=-350)
         result = scan_prop_ev(
             quotes, config=replace(CONFIG, prop_min_ev_pct=0.0), now=NOW
         )
